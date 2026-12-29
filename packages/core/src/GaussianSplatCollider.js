@@ -10,10 +10,10 @@ export const DEFAULT_GAUSSIAN_COLLIDER_OPTIONS = Object.freeze({
 /**
  * 为 Gaussian Splat 生成低复杂度体素代理网格。
  *
- * Spark 的原生 raycast 会遍历全部 splat；该代理把可见 splat 栅格化成若干
+ * 为避免每次点击都遍历全部 splat，该代理把可见 splat 栅格化成若干
  * 沿 X 轴合并的盒子，之后可交给 RaycastManager 构建 BVH。
  *
- * @param {Object} splatMesh - 已初始化且支持 forEachSplat 的 Spark SplatMesh
+ * @param {Object} splatMesh - 已初始化且支持 forEachSplat 的 SplatMesh
  * @param {THREE.Box3} boundingBox - splat 的局部包围盒
  * @param {Partial<typeof DEFAULT_GAUSSIAN_COLLIDER_OPTIONS>} options
  * @returns {THREE.Mesh}

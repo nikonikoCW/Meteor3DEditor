@@ -22,13 +22,13 @@ export function createModelLoader(renderer, { dracoPath = '/draco/', ktx2Path } 
     }
     const ktx2Loader = new KTX2Loader(manager).setTranscoderPath(ktx2Path || '__meteor_basis__/');
     const ready = Promise.resolve(ktx2Loader.detectSupport(renderer));
-    const gltfLoader = new GLTFLoader()
+    const createGLTFLoader = loadingManager => new GLTFLoader(loadingManager)
         .setDRACOLoader(dracoLoader)
         .setMeshoptDecoder(MeshoptDecoder)
         .setKTX2Loader(ktx2Loader);
     let disposed = false;
     return {
-        gltfLoader, dracoLoader, ktx2Loader, ready,
+        gltfLoader: createGLTFLoader(), createGLTFLoader, dracoLoader, ktx2Loader, ready,
         dispose() {
             if (disposed) return;
             disposed = true;

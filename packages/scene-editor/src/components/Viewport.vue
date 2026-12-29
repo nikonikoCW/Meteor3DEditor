@@ -39,6 +39,7 @@ import { HistoryManager } from '../core/HistoryManager';
 import { AddObjectCommand } from '../core/CommandFactory';
 import { VisualPreviewManager } from '../core/VisualPreviewManager';
 import { useEditorStore } from '../stores/editorStore';
+import { message } from '../utils/message';
 import { storeToRefs } from 'pinia';
 
 const container = ref(null);
@@ -96,9 +97,11 @@ const handleLoadProgress = (progress) => {
       loadingState.value.status = 'ready';
       loadingState.value.message = `已成功加载 ${progress.successCount} 个对象`;
     } else {
-      loadingTitle.value = '场景未完整加载';
+      const failed = progress.result?.failedObjects.find(item => ['GaussianSplat', 'Tileset'].includes(item.type));
+      const kind = failed?.type === 'Tileset' ? '3D Tiles' : '高斯模型';
+      loadingTitle.value = failed ? `${kind}加载失败，已禁止保存` : '场景未完整加载';
       loadingState.value.status = 'degraded';
-      loadingState.value.message = `成功 ${progress.successCount} 个，失败 ${progress.failedCount} 个；自动保存已禁用`;
+      loadingState.value.message = failed ? `${failed.name} · ${failed.error}` : `成功 ${progress.successCount} 个，失败 ${progress.failedCount} 个；自动保存已禁用`;
     }
     return;
   }
@@ -110,7 +113,9 @@ const handleLoadProgress = (progress) => {
 
 const acceptAndViewLoadedContent = () => {
   if (loadingState.value.status !== 'degraded') return;
-  editorStore.allowPartialSceneSave();
+  if (!persistenceManager?.hasMissingSplats && !persistenceManager?.hasMissingTilesets) {
+    editorStore.allowPartialSceneSave();
+  }
   loadingState.value.visible = false;
 };
 
@@ -281,7 +286,7 @@ const onDrop = async (event) => {
       object = await persistenceManager.loadTileset(url);
       // 3D Tiles 已自动居中，无需额外位置设置
     } catch (error) {
-      console.error('Failed to load 3D Tiles:', error);
+      if (!isUnmounted) message.error('3D Tiles 加载失败，' + error.message);
       return;
     }
   } else if (type === 'GaussianSplat') {
@@ -295,7 +300,7 @@ const onDrop = async (event) => {
       const dropPosition = getDropPosition(event);
       object.position.copy(dropPosition);
     } catch (error) {
-      console.error('Failed to load Gaussian Splat:', error);
+      if (!isUnmounted) message.error('高斯模型加载失败，' + error.message);
       return;
     }
   } else {
@@ -344,22 +349,28 @@ const onDrop = async (event) => {
 
 onMounted(async () => {
   editorStore.resetPartialSavePermission();
-  sceneManager = new SceneManager(canvas.value);
-  visualPreviewManager = new VisualPreviewManager(sceneManager, emitVisualPreviewCount);
-  window.addEventListener('clear-visual-previews', clearVisualPreviews);
-  historyManager = new HistoryManager();
-  dbManager = new DBManager({ apiBaseUrl: API_BASE_URL });
-  persistenceManager = new PersistenceManager(sceneManager, editorStore, dbManager);
-
   const sceneId = route.params.sceneId || 'default';
   let loadResult = null;
 
   try {
+    sceneManager = new SceneManager(canvas.value);
+    await sceneManager.rendererReady;
+    if (isUnmounted) return;
+
+    visualPreviewManager = new VisualPreviewManager(sceneManager, emitVisualPreviewCount);
+    window.addEventListener('clear-visual-previews', clearVisualPreviews);
+    historyManager = new HistoryManager();
+    dbManager = new DBManager({ apiBaseUrl: API_BASE_URL });
+    persistenceManager = new PersistenceManager(sceneManager, editorStore, dbManager);
+
     loadResult = await persistenceManager.init(sceneId, {
       onProgress: handleLoadProgress
     });
   } catch (error) {
     if (isUnmounted) return;
+    window.removeEventListener('clear-visual-previews', clearVisualPreviews);
+    persistenceManager?.dispose();
+    sceneManager?.dispose();
     console.error('场景加载失败:', error);
     loadingTitle.value = '场景加载失败';
     loadingState.value.status = 'error';
@@ -367,11 +378,8 @@ onMounted(async () => {
     return;
   }
 
-  if (isUnmounted) {
-    persistenceManager.dispose();
-    sceneManager.dispose();
-    return;
-  }
+  // 卸载钩子已负责释放资源并清空引用。
+  if (isUnmounted) return;
 
   if (loadResult?.complete) {
     loadingHideTimer = window.setTimeout(() => {
@@ -387,6 +395,7 @@ onMounted(async () => {
       target: initialView.target,
       duration: 0
     });
+    if (isUnmounted) return;
   }
 
   transformManager = new TransformManager(sceneManager, historyManager, persistenceManager);

@@ -1,3 +1,4 @@
+import { Fence } from './effects/Fence.js';
 import { ShieldEffect } from './effects/ShieldEffect.js';
 import { ScanEffect } from './effects/ScanEffect.js';
 import { FireEffect } from './effects/FireEffect.js';
@@ -18,6 +19,7 @@ export class VFXManager {
 
         // 注册可用特效
         this.effectTypes = {
+            'fence': Fence,
             'shield': ShieldEffect,
             'fire': FireEffect,
             'scan': ScanEffect

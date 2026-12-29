@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meteor3D · 3DGS 渲染验证</title>
+<style>
+  body { margin: auto; padding: 5vh 5vw; max-width: 840px; background: #10151d; color: #e4edf6; font: 16px/1.6 system-ui; }
+  nav { display: flex; flex-wrap: wrap; gap: 1.5rem; }
+  a { color: #67d9dd; }
+  canvas { display: block; width: 100%; height: auto; margin: 1.5rem 0; border-radius: 12px; }
+  output { white-space: pre-wrap; }
+</style>
+<h1>3DGS 渲染验证</h1>
+<nav>
+  <a href="?mode=gpu">WebGPU · GPU 排序</a>
+  <a href="?mode=cpu">WebGPU · CPU 排序</a>
+  <a href="?mode=gl">WebGL2 · CPU 排序</a>
+</nav>
+<canvas width="840" height="440"></canvas>
+<output>正在初始化渲染器和两个 PLY 模型…</output>
+<script type="module" src="./examples/smoke.js"></script>
+</html>

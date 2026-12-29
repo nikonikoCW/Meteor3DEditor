@@ -13,7 +13,7 @@
     },
     "dependencies": {
         "pinia": "^3.0.4",
-        "three": "^0.184.0",
+        "three": "0.188.0",
         "vue": "^3.5.25",
         "@meteor3d/core": "workspace:*"
     },

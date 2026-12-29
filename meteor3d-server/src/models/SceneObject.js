@@ -97,12 +97,18 @@ const SceneObjectSchema = new mongoose.Schema({
         color: Number,
         roughness: Number,
         metalness: Number,
+        emissive: Number,
+        emissiveIntensity: Number,
+        opacity: Number,
+        alphaTest: Number,
         blending: Number,
         side: Number,
         transparent: Boolean,
         depthTest: Boolean,
         depthWrite: Boolean,
-        vertexColors: Boolean
+        vertexColors: Boolean,
+        wireframe: Boolean,
+        flatShading: Boolean
     }
 }, {
     timestamps: true

@@ -4,13 +4,14 @@
     "scripts": {
         "dev:scene": "pnpm --filter @meteor3d/scene-editor dev",
         "dev:asset": "pnpm --filter @meteor3d/asset-manager dev",
-        "dev:ai-scene": "pnpm --filter @meteor3d/ai-scene dev",
         "dev:docs": "pnpm --filter @meteor3d/docs dev",
+        "dev:splat": "pnpm --filter @meteor3d/gaussian-splat dev",
         "dev:scene-webgpu": "pnpm --filter @meteor3d/scene-editor-webgpu dev",
         "build:core": "pnpm --filter @meteor3d/core build",
+        "build:splat": "pnpm --filter @meteor3d/gaussian-splat build",
+        "test:splat": "pnpm --filter @meteor3d/gaussian-splat test",
         "build:scene": "pnpm --filter @meteor3d/scene-editor build",
         "build:asset": "pnpm --filter @meteor3d/asset-manager build",
-        "build:ai-scene": "pnpm --filter @meteor3d/ai-scene build",
         "build:docs": "pnpm --filter @meteor3d/docs build",
         "build:all": "pnpm -r build"
     },

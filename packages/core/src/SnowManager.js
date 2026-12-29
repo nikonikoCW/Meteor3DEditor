@@ -1,12 +1,5 @@
-/**
- * SnowManager - 体积雪效果管理器
- * 基于 InstancedMesh 实现的高性能下雪效果
- * 
- * @description 使用 GPU Instancing + 自定义 Shader 实现无限雪花效果
- * 支持参数：雪量、大小、速度、透明度、颜色
- */
-
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { attribute, cameraPosition, cameraWorldMatrix, positionGeometry, uniform, uv, vec3, vec4, varying } from 'three/tsl';
 
 export class SnowManager {
     /**
@@ -35,123 +28,20 @@ export class SnowManager {
         this.HEIGHT = 50.0;               // 垂直高度范围
         this.RANGE = 100.0;               // 水平范围 (XZ)
 
+
+        this.nodes = {
+            uTime: uniform(0),
+            uSpeedScale: uniform(this.config.speed),
+            uSizeScale: uniform(this.config.size),
+            uColor: uniform(new THREE.Color(this.config.color)),
+            uOpacity: uniform(this.config.opacity)
+        };
         this._init();
     }
 
-    /**
-     * 初始化雪花系统
-     * @private
-     */
     _init() {
-        // 创建雪花几何体 (平面)
-        const snowGeometry = new THREE.PlaneGeometry(0.2, 0.2);
-
-        // 创建自定义 Shader 材质
-        this.snowMaterial = new THREE.ShaderMaterial({
-            uniforms: {
-                uTime: { value: 0 },
-                uHeight: { value: this.HEIGHT },
-                uRange: { value: this.RANGE },
-                uColor: { value: new THREE.Color(0xffffff) },
-                uCameraPosition: { value: new THREE.Vector3(0, 0, 0) },
-                uSizeScale: { value: this.config.size },
-                uSpeedScale: { value: this.config.speed },
-                uOpacity: { value: this.config.opacity }
-            },
-            vertexShader: `
-        uniform float uTime;
-        uniform float uHeight;
-        uniform float uRange;
-        uniform vec3 uCameraPosition;
-        uniform float uSizeScale;
-        uniform float uSpeedScale;
-        
-        attribute float aSpeed;
-        attribute float aSwayFreq;
-        attribute float aSwayAmp;
-        attribute vec3 aOffset;
-        attribute float aScale;
-
-        varying vec2 vUv;
-        varying float vAlpha;
-
-        void main() {
-          vUv = uv;
-          
-          // 1. 计算基础位置 (相对于原点)
-          vec3 pos = aOffset;
-          
-          // 2. 动态下落 (Y轴)
-          float timeOffsetY = uTime * aSpeed * uSpeedScale;
-          
-          // 3. 环绕相机逻辑 (Infinite Snow)
-          pos.x = mod(aOffset.x - uCameraPosition.x, uRange) - uRange * 0.5 + uCameraPosition.x;
-          pos.z = mod(aOffset.z - uCameraPosition.z, uRange) - uRange * 0.5 + uCameraPosition.z;
-          pos.y = mod(aOffset.y - timeOffsetY - uCameraPosition.y, uHeight) - uHeight * 0.5 + uCameraPosition.y;
-
-          // 4. 计算水平摇摆
-          pos.x += sin(uTime * aSwayFreq + aOffset.y) * aSwayAmp;
-          pos.z += cos(uTime * aSwayFreq + aOffset.x) * aSwayAmp;
-
-          // 5. 广告牌效果 (Billboarding)
-          vec4 mvPosition = viewMatrix * modelMatrix * vec4(pos, 1.0);
-          
-          // 应用尺寸缩放
-          mvPosition.xyz += position * aScale * uSizeScale;
-
-          gl_Position = projectionMatrix * mvPosition;
-
-          // 6. 边缘渐隐
-          float fadeLimit = uRange * 0.45; 
-          vAlpha = smoothstep(fadeLimit, fadeLimit * 0.8, abs(pos.x - uCameraPosition.x));
-          vAlpha *= smoothstep(fadeLimit, fadeLimit * 0.8, abs(pos.z - uCameraPosition.z));
-          
-          float fadeHeight = uHeight * 0.45;
-          vAlpha *= smoothstep(fadeHeight, fadeHeight * 0.8, abs(pos.y - uCameraPosition.y));
-        }
-      `,
-            fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        varying float vAlpha;
-
-        void main() {
-          float dist = distance(vUv, vec2(0.5));
-          float alpha = smoothstep(0.5, 0.3, dist);
-
-          if (alpha < 0.01) discard;
-
-          // 应用全局透明度 uOpacity
-          gl_FragColor = vec4(uColor, alpha * vAlpha * uOpacity);
-        }
-      `,
-            transparent: true,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending
-        });
-
-        // 创建 InstancedMesh
-        this.instancedMesh = new THREE.InstancedMesh(snowGeometry, this.snowMaterial, this.MAX_INSTANCE_COUNT);
-        this.instancedMesh.count = this.config.count;
-        this.instancedMesh.frustumCulled = false;
-        this.instancedMesh.visible = false; // 默认隐藏
-        this.instancedMesh.name = '__snow_effect__';
-
-        // 填充实例属性数据
-        this._setupInstanceAttributes(snowGeometry);
-
-        // 添加到场景
-        this.scene.add(this.instancedMesh);
-    }
-
-    /**
-     * 设置实例属性数据
-     * @private
-     * @param {THREE.BufferGeometry} geometry - 雪花几何体
-     */
-    _setupInstanceAttributes(geometry) {
-        const dummy = new THREE.Object3D();
+        const geometry = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(0.2, 0.2));
+        geometry.instanceCount = this.config.count;
         const aSpeed = new Float32Array(this.MAX_INSTANCE_COUNT);
         const aSwayFreq = new Float32Array(this.MAX_INSTANCE_COUNT);
         const aSwayAmp = new Float32Array(this.MAX_INSTANCE_COUNT);
@@ -173,11 +63,6 @@ export class SnowManager {
             aSwayFreq[i] = 1.0 + Math.random() * 2.0;   // 摇摆频率
             aSwayAmp[i] = 0.5 + Math.random() * 1.0;    // 摇摆幅度
             aScale[i] = 0.5 + Math.random() * 1.0;      // 大小
-
-            // 设置实例矩阵
-            dummy.position.set(0, 0, 0);
-            dummy.updateMatrix();
-            this.instancedMesh.setMatrixAt(i, dummy.matrix);
         }
 
         // 添加实例属性
@@ -186,13 +71,32 @@ export class SnowManager {
         geometry.setAttribute('aSwayAmp', new THREE.InstancedBufferAttribute(aSwayAmp, 1));
         geometry.setAttribute('aOffset', new THREE.InstancedBufferAttribute(aOffset, 3));
         geometry.setAttribute('aScale', new THREE.InstancedBufferAttribute(aScale, 1));
+        const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false });
+        const { uTime, uSpeedScale, uSizeScale, uColor, uOpacity } = this.nodes;
+        const seed = attribute('aOffset', 'vec3');
+        const phase = uTime.mul(attribute('aSwayFreq', 'float'));
+        const sway = vec3(phase.add(seed.y).sin(), 0, phase.add(seed.x).cos()).mul(attribute('aSwayAmp', 'float'));
+        const fall = uTime.mul(attribute('aSpeed', 'float')).mul(uSpeedScale);
+        const bounds = vec3(this.RANGE, this.HEIGHT, this.RANGE);
+        const offset = seed.sub(vec3(0, fall, 0)).sub(cameraPosition).mod(bounds).sub(bounds.mul(0.5)).add(sway);
+        const local = positionGeometry.mul(attribute('aScale', 'float')).mul(uSizeScale);
+        material.positionNode = cameraPosition.add(offset).add(cameraWorldMatrix.mul(vec4(local, 0)).xyz);
+        const fade = offset.abs().div(bounds).smoothstep(0.36, 0.45).oneMinus();
+        const visibility = varying(fade.x.mul(fade.y).mul(fade.z));
+        material.colorNode = uColor;
+        material.opacityNode = uv().sub(0.5).length().smoothstep(0.3, 0.5).oneMinus().mul(visibility).mul(uOpacity);
+        material.alphaTest = 0.01;
+        material.blending = THREE.AdditiveBlending;
+        this.snowMaterial = material;
+        this.instancedMesh = new THREE.Mesh(geometry, material);
+        this.instancedMesh.frustumCulled = false;
+        this.instancedMesh.visible = false;
+        this.instancedMesh.name = '__snow_effect__';
+        this.instancedMesh.userData.excludeFromTriangleStats = true;
+        this.instancedMesh.raycast = () => {};
+        this.scene.add(this.instancedMesh);
     }
 
-    /**
-     * 设置雪效开关
-     * @param {boolean} enabled - 是否启用
-     * @param {Object} [config] - 可选的初始配置
-     */
     setEnabled(enabled, config) {
         this.enabled = enabled;
         this.instancedMesh.visible = enabled;
@@ -215,28 +119,28 @@ export class SnowManager {
      */
     updateConfig(config) {
         if (config.count !== undefined) {
-            this.config.count = Math.min(Math.floor(config.count), this.MAX_INSTANCE_COUNT);
-            this.instancedMesh.count = this.config.count;
+            this.config.count = Math.min(Math.max(0, Math.floor(config.count)), this.MAX_INSTANCE_COUNT);
+            this.instancedMesh.geometry.instanceCount = this.config.count;
         }
 
         if (config.size !== undefined) {
             this.config.size = config.size;
-            this.snowMaterial.uniforms.uSizeScale.value = config.size;
+            this.nodes.uSizeScale.value = config.size;
         }
 
         if (config.speed !== undefined) {
             this.config.speed = config.speed;
-            this.snowMaterial.uniforms.uSpeedScale.value = config.speed;
+            this.nodes.uSpeedScale.value = config.speed;
         }
 
         if (config.opacity !== undefined) {
             this.config.opacity = config.opacity;
-            this.snowMaterial.uniforms.uOpacity.value = config.opacity;
+            this.nodes.uOpacity.value = config.opacity;
         }
 
         if (config.color !== undefined) {
             this.config.color = config.color;
-            this.snowMaterial.uniforms.uColor.value.set(config.color);
+            this.nodes.uColor.value.set(config.color);
         }
 
         console.log('[SnowManager] Config updated:', this.config);
@@ -253,21 +157,10 @@ export class SnowManager {
         };
     }
 
-    /**
-     * 更新函数 - 需要在动画循环中调用
-     * @param {number} time - 时间 (毫秒)
-     */
     update(time) {
-        if (!this.enabled || !this.instancedMesh.visible) return;
-
-        // 更新时间和相机位置
-        this.snowMaterial.uniforms.uTime.value = time * 0.001;
-        this.snowMaterial.uniforms.uCameraPosition.value.copy(this.camera.position);
+        if (this.enabled) this.nodes.uTime.value = time * 0.001;
     }
 
-    /**
-     * 销毁资源
-     */
     dispose() {
         if (this.instancedMesh) {
             this.scene.remove(this.instancedMesh);

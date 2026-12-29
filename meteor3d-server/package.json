@@ -4,6 +4,8 @@
   "description": "",
   "main": "app.js",
   "scripts": {
+        "setup": "npm ci && npm run install:obj-converter",
+        "install:obj-converter": "npm install --no-save --ignore-scripts obj2gltf@3.2.0",
     "start": "node app.js",
     "dev": "nodemon app.js",
     "test": "echo \"Error: no test specified\" && exit 1"

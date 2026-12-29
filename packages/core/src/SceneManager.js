@@ -1,15 +1,16 @@
+import { OutlineManager } from './OutlineManager.js';
+import { RainManager } from './RainManager.js';
+import { SnowManager } from './SnowManager.js';
 import * as THREE from 'three';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { WebGPURenderer } from 'three/webgpu';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { Group } from '@tweenjs/tween.js';
 import { GeoCoordinateSystem } from './GeoCoordinateSystem.js';
 import { TileMapManager } from './TileMapManager.js';
 import { StatsManager } from './StatsManager.js';
 import { TriangleStatsManager } from './TriangleStatsManager.js';
 import { LabelManager } from './LabelManager.js';
-import { OutlineManager } from './OutlineManager.js';
 import { HighlightManager } from './HighlightManager.js';
-import { SnowManager } from './SnowManager.js';
-import { RainManager } from './RainManager.js';
 import { VFXManager } from './VFXManager.js';
 import { LineManager } from './LineManager.js';
 import { CameraControlManager } from './CameraControlManager.js';
@@ -31,11 +32,10 @@ export class SceneManager {
     constructor(canvas) {
         this.canvas = canvas;
         this.disposed = false;
-        this.animationFrameId = null;
         this.scene = new THREE.Scene();
         this.scene.background = new THREE.Color(0x000000); // 深灰色背景，便于观察
         // UI 辅助物使用独立场景，在主场景及后处理完成后单独渲染。
-        // 这样 TransformControls 等辅助物不会进入 OutlinePass 的遮罩和深度计算。
+        // 这样 TransformControls 等辅助物不会进入描边的遮罩和深度计算。
         this.overlayScene = new THREE.Scene();
 
         // 初始化 Tween Group
@@ -55,11 +55,13 @@ export class SceneManager {
         // fillLight.position.set(-10, 10, -10);
         // this.scene.add(fillLight);
 
-        this.camera = new THREE.PerspectiveCamera(75, canvas.clientWidth / canvas.clientHeight, 0.1, 10000);
+        const width = canvas.clientWidth || 1;
+        const height = canvas.clientHeight || 1;
+        this.camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 10000);
         this.camera.position.set(5, 5, 5);
 
-        this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, logarithmicDepthBuffer: true }); // 开启 alpha 以防背景问题
-        this.renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+        this.renderer = new WebGPURenderer({ canvas, antialias: true, alpha: true, logarithmicDepthBuffer: true });
+        this.renderer.setSize(width, height, false);
         this.renderer.setPixelRatio(window.devicePixelRatio);
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.0;
@@ -106,6 +108,7 @@ export class SceneManager {
         this.geoSystem = null;      // Layer 1: 坐标系统
         this.tileMapManager = null; // Layer 2: 瓦片地图
         this.gisConfig = null;
+        this._tilesets = [];
         this.gridHelper = null; // 网格辅助平面
         this.gridVisible = false;
 
@@ -126,22 +129,12 @@ export class SceneManager {
             (lng, lat, h) => this.lngLatToWorld(lng, lat, h)
         );
 
-        // 描边管理器
-        this.outlineManager = new OutlineManager(
-            this.renderer,
-            this.scene,
-            this.camera,
-            canvas.parentElement || document.body
-        );
+        this.outlineManager = new OutlineManager(this.renderer, this.scene, this.camera, this.overlayScene);
+        this.snowManager = new SnowManager(this.scene, this.camera);
+        this.rainManager = new RainManager(this.renderer, this.scene, this.camera);
 
         // 高亮管理器
         this.highlightManager = new HighlightManager();
-
-        // 雪效管理器
-        this.snowManager = new SnowManager(this.scene, this.camera);
-
-        // 雨效管理器
-        this.rainManager = new RainManager(this.renderer, this.scene, this.camera);
 
         // 特效管理器
         this.vfxManager = new VFXManager(this.scene, this.camera);
@@ -167,8 +160,20 @@ export class SceneManager {
         this._onCanvasClick = this._onCanvasClick.bind(this);
         this.canvas.addEventListener('click', this._onCanvasClick);
 
-        this.animate = this.animate.bind(this);
-        this.animationFrameId = requestAnimationFrame(this.animate);
+        // 在创建 PersistenceManager 前等待此 Promise。isReady 仍由场景恢复结果决定。
+        this.rendererReady = this._initRenderer();
+    }
+
+    async _initRenderer() {
+        await this.renderer.init();
+        if (this.disposed) return;
+
+        const backend = this.renderer.backend;
+        const name = backend.isWebGPUBackend ? 'WebGPU' : backend.isWebGLBackend ? 'WebGL2' : 'unknown';
+        console.info('[Meteor3D] Renderer backend:', name);
+        this.onWindowResize();
+        this.lastTime = performance.now();
+        await this.renderer.setAnimationLoop(this.animate.bind(this));
     }
 
     /** Create a runtime image/MP4 plane. See BillboardManager.create for configuration and errors. */
@@ -230,7 +235,6 @@ export class SceneManager {
      */
     animate(time) {
         if (this.disposed) return;
-        this.animationFrameId = requestAnimationFrame(this.animate);
 
         // 计算帧间隔
         const delta = (time - this.lastTime) / 1000;
@@ -245,47 +249,38 @@ export class SceneManager {
         this.cameraNavigationManager.update(delta);
         this.lightingManager.update();
 
+        // 瓦片调度发生在 renderer.render 之前，使用本帧的相机矩阵。
+        if (this.tileMapManager || this._tilesets.length) this.camera.updateMatrixWorld();
+
         // 更新 GIS 瓦片地图
         if (this.tileMapManager) {
             this.tileMapManager.update(this.camera);
         }
 
         // 更新 3D Tiles
-        if (this._tilesets && this._tilesets.length > 0) {
-            for (const tilesRenderer of this._tilesets) {
-                tilesRenderer.update();
-            }
+        for (const tiles of this._tilesets) {
+            const wrapper = tiles.group.parent;
+            if (!wrapper?.parent || !wrapper.visible) continue;
+            if (!tiles.hasCamera(this.camera)) this.syncTilesetCamera(tiles);
+            tiles.group.updateWorldMatrix(true, false);
+            tiles.update();
         }
+
+        this.snowManager.update(time);
+        this.rainManager.update(time);
+        this.vfxManager.update(delta, time / 1000);
 
         // 雨效预渲染（捕捉背景 FBO）
-        if (this.rainManager) {
-            this.rainManager.preRender();
-        }
+        this.rainManager.preRender();
 
         // 如果有描边对象，使用后处理渲染；否则直接渲染
-        const hasOutline = this.outlineManager.render();
-        if (!hasOutline) {
+        if (!this.outlineManager.render()) {
             this.renderer.render(this.scene, this.camera);
+            this._renderOverlayScene();
         }
-        this._renderOverlayScene();
 
         if (this.labelManager) {
             this.labelManager.update();
-        }
-
-        // 更新雪效
-        if (this.snowManager) {
-            this.snowManager.update(time);
-        }
-
-        // 更新雨效
-        if (this.rainManager) {
-            this.rainManager.update(time);
-        }
-
-        // 更新通用特效
-        if (this.vfxManager) {
-            this.vfxManager.update(delta, time / 1000);
         }
 
         // 更新流动线
@@ -381,17 +376,7 @@ export class SceneManager {
             -((event.clientY - rect.top) / rect.height) * 2 + 1
         );
 
-        // 执行射线检测（包括场景对象和影像地图）
-        const raycastTargets = [...this.objects];
-        if (this.tileMapManager && this.tileMapManager.mapGroup.visible) {
-            raycastTargets.push(this.tileMapManager.mapGroup);
-        }
-        const intersects = this.raycastManager.raycast(
-            screenPosition,
-            this.camera,
-            raycastTargets,
-            { firstHitOnly: true }
-        );
+        const intersects = this.raycastObjects(screenPosition, { firstHitOnly: true });
 
         // 构建事件数据
         const clickData = {
@@ -474,12 +459,14 @@ export class SceneManager {
             targets.push(this.tileMapManager.mapGroup);
         }
 
-        return this.raycastManager.raycast(
-            screenPosition,
-            this.camera,
-            targets,
-            raycastOptions
-        );
+        const hits = this.raycastManager.raycast(screenPosition, this.camera, targets, raycastOptions);
+        const map = this.tileMapManager?.mapGroup;
+        if (!includeTileMap || !map?.enabled) return hits;
+        // GPU 裁剪不影响 CPU 拾取，排除影像和注记在地图范围外的交点。
+        return hits.filter(({ object, point }) => {
+            if (object.parent !== map && object.parent?.parent !== map) return true;
+            return map.clippingPlanes.every(plane => plane.distanceToPoint(point) >= 0);
+        });
     }
 
     /**
@@ -613,15 +600,24 @@ export class SceneManager {
         this.camera.updateProjectionMatrix();
         this.renderer.setSize(w, h, false); // false: 不设置 canvas 的 style 宽高，只设置 buffer 宽高
 
+        for (const tiles of this._tilesets) this.syncTilesetCamera(tiles);
+
         // 同步更新标签渲染器尺寸
         if (this.labelManager) {
             this.labelManager.onResize(w, h);
         }
 
         // 同步更新描边管理器尺寸
-        if (this.outlineManager) {
-            this.outlineManager.resize(w, h);
+        this.rainManager.onResize(w, h);
+    }
+
+    syncTilesetCamera(tiles) {
+        // Orbit / Ghost 共用主相机，替换相机实例时清除旧视锥。
+        for (const camera of [...tiles.cameras]) {
+            if (camera !== this.camera) tiles.deleteCamera(camera);
         }
+        tiles.setCamera(this.camera);
+        tiles.setResolutionFromRenderer(this.camera, this.renderer);
     }
 
     /**
@@ -649,7 +645,7 @@ export class SceneManager {
      */
     loadEnvironment(url) {
         return new Promise((resolve, reject) => {
-            const loader = new RGBELoader();
+            const loader = new HDRLoader();
             loader.load(
                 url,
                 (texture) => {
@@ -955,6 +951,7 @@ export class SceneManager {
      * 移除所有可交互对象
      */
     clearScene({ disposeResources = true } = {}) {
+        this.outlineManager.disableAll();
         this.stopFollowing();
         this.objectTransformManager.stopAll();
         // 移除所有跟踪的对象
@@ -967,6 +964,11 @@ export class SceneManager {
             }
         });
         this.objects = [];
+        if (disposeResources) {
+            // 通过删除命令暂时移出的瓦片仍可撤销，切场景时才永久释放。
+            for (const tiles of this._tilesets) tiles.dispose();
+            this._tilesets = [];
+        }
         this.bidRegistry.clear();
         this.markTriangleStatsDirty();
     }
@@ -983,14 +985,17 @@ export class SceneManager {
         const materials = new Set();
         const textures = new Set();
         const splatMeshes = new Set();
-        const tilesRenderers = new Set();
+        // TilesRenderer 会释放流式模型的材质和纹理，先移出子树以免重复释放。
+        const tiles = root.userData?.tilesRenderer;
+        if (tiles) {
+            this.raycastManager?.disposeBVH(tiles.group);
+            tiles.dispose();
+            this._tilesets = this._tilesets.filter(item => item !== tiles);
+        }
 
         root.traverse((node) => {
             const splatMesh = node.userData?.splatMesh;
             if (splatMesh?.dispose) splatMeshes.add(splatMesh);
-
-            const tilesRenderer = node.userData?.tilesRenderer;
-            if (tilesRenderer?.dispose) tilesRenderers.add(tilesRenderer);
 
             if (node.geometry?.dispose) geometries.add(node.geometry);
             const nodeMaterials = Array.isArray(node.material) ? node.material : [node.material];
@@ -1003,15 +1008,10 @@ export class SceneManager {
             }
         });
 
-        for (const splatMesh of splatMeshes) splatMesh.dispose();
-        for (const tilesRenderer of tilesRenderers) {
-            tilesRenderer.dispose();
-            if (this._tilesets) {
-                this._tilesets = this._tilesets.filter(item => item !== tilesRenderer);
-            }
-        }
-
+        // SplatMesh.dispose() 会把拾取代理一起移出对象树。
         this.raycastManager?.disposeBVH(root);
+        for (const splatMesh of splatMeshes) splatMesh.dispose();
+
         root.removeFromParent();
 
         for (const texture of textures) texture.dispose();
@@ -1177,6 +1177,7 @@ export class SceneManager {
     setGisConfig(config) {
         if (!config || !config.center) return;
 
+        this.setBaseMap(null, null, null, false);
         // 保存完整配置
         this.gisConfig = {
             ...config,
@@ -1223,6 +1224,7 @@ export class SceneManager {
      * 用于"移除 GIS"功能，保存后可以恢复
      */
     clearGisConfig() {
+        this.setBaseMap(null, null, null, false);
         if (this.gisConfig) {
             this.gisConfig.enable = false;
         }
@@ -1425,38 +1427,13 @@ export class SceneManager {
         if (this.disposed) return;
         this.disposed = true;
 
-        if (this.animationFrameId !== null) {
-            cancelAnimationFrame(this.animationFrameId);
-            this.animationFrameId = null;
-        }
-        this.renderer?.setAnimationLoop?.(null);
+        // 初始化中调用 setAnimationLoop(null) 会触发 init()。dispose 会释放内部帧循环。
         this.canvas?.removeEventListener('click', this._onCanvasClick);
 
         this.clearScene({ disposeResources: true });
 
-        if (this._tilesets) {
-            for (const tilesRenderer of this._tilesets) tilesRenderer.dispose?.();
-            this._tilesets = [];
-        }
-
-        const sparkRenderer = this._sparkRenderer;
-        if (sparkRenderer) {
-            sparkRenderer.autoUpdate = false;
-            if (sparkRenderer.updateTimeoutId !== -1) {
-                clearTimeout(sparkRenderer.updateTimeoutId);
-                sparkRenderer.updateTimeoutId = -1;
-            }
-            if (sparkRenderer.sortTimeoutId !== -1) {
-                clearTimeout(sparkRenderer.sortTimeoutId);
-                sparkRenderer.sortTimeoutId = -1;
-            }
-            sparkRenderer.clearSplats?.();
-            sparkRenderer.removeFromParent();
-            sparkRenderer.dispose?.();
-            sparkRenderer.geometry?.dispose();
-            sparkRenderer.material?.dispose();
-            this._sparkRenderer = null;
-        }
+        this._gaussianRenderer?.dispose();
+        this._gaussianRenderer = null;
 
         this.tileMapManager?.dispose();
         this.tileMapManager = null;
@@ -1491,9 +1468,9 @@ export class SceneManager {
         this.overlayScene?.clear();
         this.overlayScene = null;
 
-        this.renderer?.renderLists?.dispose();
-        this.renderer?.dispose();
-        this.renderer?.forceContextLoss?.();
+        this.renderer.dispose().catch(error => {
+            console.error('[Meteor3D] Renderer disposal failed:', error);
+        });
 
         this.events = {};
         this.canvas = null;

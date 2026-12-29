@@ -1,7 +1,7 @@
 /**
  * 三角形统计管理器
  * 提供场景中三角形数量的统计功能
- * - GPU 实际渲染的三角形数量（经过 LOD、剔除后）
+ * - Three.js 每帧绘制的三角形折算数（含额外绘制）
  * - 场景总几何三角形数量（无论可见与否）
  * 
  * 性能优化：
@@ -11,7 +11,7 @@
 export class TriangleStatsManager {
     /**
      * 构造函数
-     * @param {THREE.WebGLRenderer} renderer - Three.js 渲染器
+     * @param {import('three/webgpu').WebGPURenderer} renderer - Three.js 渲染器
      * @param {THREE.Scene} scene - Three.js 场景
      */
     constructor(renderer, scene) {
@@ -28,8 +28,8 @@ export class TriangleStatsManager {
     }
 
     /**
-     * 获取 GPU 实际渲染的三角形数量
-     * 此值来自 renderer.info.render.triangles，反映经过 LOD、视锥剔除后的真实渲染数量
+     * 获取 Three.js 每帧的三角形折算数。r188 的线框 Mesh 也按索引数 / 3 计数。
+     * 此值包含辅助层等额外绘制，不受场景几何面数上限约束。
      * @returns {number}
      */
     getRenderedTriangles() {
@@ -107,14 +107,14 @@ export class TriangleStatsManager {
 
     /**
      * 获取 Draw Calls 数量
-     * 此值来自 renderer.info.render.calls，反映每帧的绘制调用次数
+     * 新渲染器的 calls 是累计渲染次数，drawCalls 才是当前帧绘制次数。
      * @returns {number}
      */
     getDrawCalls() {
         if (!this.renderer || !this.renderer.info) {
             return 0;
         }
-        return this.renderer.info.render.calls || 0;
+        return this.renderer.info.render.drawCalls || 0;
     }
 
     /**

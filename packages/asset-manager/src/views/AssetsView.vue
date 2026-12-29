@@ -477,7 +477,7 @@
               <div class="asset-upload-icon">📤</div>
               <div class="asset-upload-title">{{ gaussianSplatFile ? '点击或拖拽替换文件' : '拖拽或点击上传高斯泼溅文件' }}</div>
               <div class="asset-upload-subtitle">支持 .splat、.ply、.spz、.ksplat、.sog、.zip、.rad</div>
-              <div class="asset-upload-subtitle">单个文件最大 30 MB；ZIP 仅支持 SOG 格式包</div>
+              <div class="asset-upload-subtitle">单个文件最大 {{ MAX_SPLAT_SIZE_MB }} MB；ZIP 仅支持 SOG 格式包</div>
               <div v-if="gaussianSplatFile" class="asset-upload-file-name" :title="gaussianSplatFile.name">{{ gaussianSplatFile.name }}</div>
             </div>
           </div>
@@ -508,6 +508,7 @@ import { ThumbnailGenerator } from '../utils/ThumbnailGenerator';
 import { message } from '../utils/message';
 import SimplifyPreview from '../components/SimplifyPreview.vue';
 
+const MAX_SPLAT_SIZE_MB = 100;
 const assets = ref([]);
 const showSimplifyDialog = ref(false);
 const simplifyTarget = ref(null);
@@ -637,8 +638,8 @@ const triggerGaussianFileInput = () => {
 const selectGaussianSplatFile = (file) => {
   if (!file || gaussianSplatBusy.value) return;
   const extension = file.name.split('.').pop().toLowerCase();
-  if (!['splat', 'ply', 'spz', 'ksplat', 'sog', 'zip', 'rad'].includes(extension) || !file.size || file.size > 30 * 1024 * 1024 || (extension === 'splat' && file.size % 32 !== 0)) {
-    message.error('请选择支持的高斯泼溅文件，最大 30 MB');
+  if (!['splat', 'ply', 'spz', 'ksplat', 'sog', 'zip', 'rad'].includes(extension) || !file.size || file.size > MAX_SPLAT_SIZE_MB * 1024 * 1024 || (extension === 'splat' && file.size % 32 !== 0)) {
+    message.error(`请选择支持的高斯泼溅文件，最大 ${MAX_SPLAT_SIZE_MB} MB`);
     return;
   }
   gaussianSplatFile.value = file;

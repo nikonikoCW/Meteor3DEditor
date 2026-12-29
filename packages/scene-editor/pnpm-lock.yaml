@@ -12,8 +12,8 @@ importers:
         specifier: ^3.0.4
         version: 3.0.4(vue@3.5.25)
       three:
-        specifier: ^0.181.2
-        version: 0.181.2
+        specifier: 0.188.0
+        version: 0.188.0
       vue:
         specifier: ^3.5.25
         version: 3.5.25
@@ -767,8 +767,8 @@ packages:
     resolution: {integrity: sha512-H+ue8Zo4vJmV2nRjpx86P35lzwDT3nItnIsocgumgr0hHMQ+ZGq5vrERg9kJBo5AWGmxZDhzDo+WVIJqkB0cGA==}
     engines: {node: '>=16'}
 
-  three@0.181.2:
-    resolution: {integrity: sha512-k/CjiZ80bYss6Qs7/ex1TBlPD11whT9oKfT8oTGiHa34W4JRd1NiH/Tr1DbHWQ2/vMUypxksLnF2CfmlmM5XFQ==}
+  three@0.188.0:
+    resolution: {integrity: sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg==}
 
   tinyglobby@0.2.15:
     resolution: {integrity: sha512-j2Zq4NyQYG5XMST4cbs02Ak8iJUdxRM0XI5QyxXuZOzKOINmWurp3smXu3y5wDcJrptwpSjgXHzIQxR0omXljQ==}
@@ -1585,7 +1585,7 @@ snapshots:
     dependencies:
       copy-anything: 4.0.5
 
-  three@0.181.2: {}
+  three@0.188.0: {}
 
   tinyglobby@0.2.15:
     dependencies:

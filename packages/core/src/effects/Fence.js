@@ -1,123 +1,43 @@
-import * as THREE from 'three';
+import { AdditiveBlending, Color, CylinderGeometry, DoubleSide, Mesh, MeshBasicNodeMaterial } from 'three/webgpu';
+import { uniform, uv } from 'three/tsl';
 import { BaseEffect } from './BaseEffect.js';
 
-export class ScanEffect extends BaseEffect {
-    constructor(manager, config) {
-        super(manager, config);
-        this.type = 'scan';
-        this.init();
-    }
-
-    init() {
-        const {
-            position = { x: 0, y: 0, z: 0 },
-            scale = 1,
-            color = '#ff3300',
-            repeat = 3.0,
-            textureUrl = defaultScanTextureUrl
-        } = this.config;
-
-
-        // 几何体
-        const geometry = new THREE.CircleGeometry(10, 32);
-
-        // 顶点着色器
-        const vertexShader = `
-            #include <common>
-            #include <logdepthbuf_pars_vertex>
-
-            varying vec2 vUv;
-            void main() {
-                vUv = uv;
-                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-                #include <logdepthbuf_vertex>
-            }
-        `;
-
-        // 片元着色器
-        const fragmentShader = `
-            #include <logdepthbuf_pars_fragment>
-
-            uniform sampler2D uTexture;
-            uniform float uRepeat;
-            uniform float uTime;
-            uniform vec3 uColor;
-            varying vec2 vUv;
-
-            void main() {
-                #include <logdepthbuf_fragment>
-
-                vec2 center = vec2(0.5, 0.5);
-                float dist = distance(vUv, center);
-                
-                // 动画半径
-                float radius = fract(uTime * 0.5) * 0.6;
-                
-                float ringWidth = 0.08;
-                
-                // 圆环计算
-                float outer = 1.0 - smoothstep(radius - 0.01, radius, dist);
-                float inner = 1.0 - smoothstep(radius - ringWidth - 0.01, radius - ringWidth, dist);
-                float ringShape = outer - inner;
-                
-                // 渐变
-                float gradient = (dist - (radius - ringWidth)) / ringWidth;
-                gradient = clamp(gradient, 0.0, 1.0);
-                
-                vec3 finalColor = uColor * ringShape;
-                
-                vec2 repeatedUv = vUv * uRepeat;
-                vec4 noise = texture2D(uTexture, repeatedUv);
-                
-                // 最终颜色混合
-                gl_FragColor = vec4(finalColor, gradient * ringShape * noise.r);
-            }
-        `;
-
-
-        // 材质
-        const material = new THREE.ShaderMaterial({
-            vertexShader: vertexShader,
-            fragmentShader: fragmentShader,
-            transparent: true,
-            uniforms: {
-                uTexture: { value: texture },
-                uRepeat: { value: repeat },
-                uTime: { value: 0.0 },
-                uColor: { value: new THREE.Color(color) }
-            },
-            side: THREE.DoubleSide,
-            depthTest: true,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending
+// Open cylinder, anchored at its base. Heights and radii are in scene units.
+export class Fence extends BaseEffect {
+    constructor(config = {}) {
+        super({ ...config });
+        this.type = 'fence';
+        this.time = uniform(0);
+        this.color = uniform(new Color('#00ddff'));
+        this.speed = uniform(1);
+        this.repeat = uniform(3);
+        this.opacity = uniform(0.8);
+        const material = new MeshBasicNodeMaterial({
+            transparent: true, side: DoubleSide, depthWrite: false, blending: AdditiveBlending
         });
-
-        this.mesh = new THREE.Mesh(geometry, material);
-
-        // 初始变换
-        this.mesh.rotation.x = -Math.PI / 2;
-        this.mesh.position.set(position.x, position.y, position.z);
-        this.mesh.scale.setScalar(scale);
+        const height = uv().y;
+        const wave = height.mul(this.repeat).sub(this.time.mul(this.speed)).fract().pow(6);
+        const fade = height.oneMinus();
+        material.colorNode = this.color;
+        material.opacityNode = fade.mul(wave.add(0.25)).add(fade.pow(28)).mul(this.opacity);
+        const geometry = new CylinderGeometry(1, 1, 1, 96, 1, true);
+        geometry.translate(0, 0.5, 0);
+        this.mesh = new Mesh(geometry, material);
+        this.setParams(config);
     }
 
     update(dt, time) {
-        if (this.mesh && this.mesh.material.uniforms) {
-            this.mesh.material.uniforms.uTime.value = time;
-        }
+        this.time.value = time;
     }
 
     setParams(params) {
-        if (!this.mesh) return;
-        const uniforms = this.mesh.material.uniforms;
-
-        if (params.color) uniforms.uColor.value.set(params.color);
-        if (params.repeat !== undefined) uniforms.uRepeat.value = params.repeat;
-
-        if (params.position) {
-            this.mesh.position.set(params.position.x, params.position.y, params.position.z);
-        }
-        if (params.scale !== undefined) {
-            this.mesh.scale.setScalar(params.scale);
+        Object.assign(this.config, params);
+        const { position, radius = 5, height = 2, scale = 1 } = this.config;
+        if (position) this.mesh.position.copy(position);
+        this.mesh.scale.set(radius, height, radius).multiplyScalar(scale);
+        if (params.color !== undefined) this.color.value.set(params.color);
+        for (const key of ['repeat', 'speed', 'opacity']) {
+            if (params[key] !== undefined) this[key].value = params[key];
         }
     }
 }

@@ -1,16 +1,18 @@
 import * as THREE from 'three';
+import { ClippingGroup } from 'three/webgpu';
 import { GisUtils } from './utils/GisUtils.js';
 
 export class TileMapManager {
     constructor(scene, geoSystem) {
         this.scene = scene;
         this.geoSystem = geoSystem; // Layer 1 dependency
-        this.mapGroup = new THREE.Group();
+        this.mapGroup = new ClippingGroup();
         this.scene.add(this.mapGroup);
 
         this.tiles = new Map(); // key: "z_x_y", value: Mesh or { loading: true }
         this.zoom = 18; // Default high resolution
         this.clippingEnabled = true;
+        this.requests = new AbortController();
 
         // Tianditu Token
         this.token = 'd3940c4f1d55fdfb8b053ad7f1e0c80d';
@@ -22,7 +24,7 @@ export class TileMapManager {
      * @param {boolean} clippingEnabled Whether to clip the map to the box
      */
     updateMap(sizeMeters, clippingEnabled = true) {
-        this.clippingEnabled = clippingEnabled;
+        this.setClipping(clippingEnabled);
 
         // 1. Get Center from GeoSystem (Source of Truth)
         // We no longer pass lon/lat here, we trust the GeoSystem's center
@@ -52,7 +54,7 @@ export class TileMapManager {
             new THREE.Plane(new THREE.Vector3(0, 0, -1), halfSize)
         ];
 
-        this.clippingPlanes = clippingPlanes;
+        this.mapGroup.clippingPlanes = clippingPlanes;
 
         // Clear old tiles when configuration changes
         this.clearMap();
@@ -60,16 +62,12 @@ export class TileMapManager {
 
     setClipping(enabled) {
         this.clippingEnabled = enabled;
-        this.tiles.forEach(tile => {
-            if (tile.isMesh) {
-                tile.material.clippingPlanes = enabled ? this.clippingPlanes : [];
-                tile.material.needsUpdate = true;
-            }
-        });
+        this.mapGroup.enabled = enabled;
     }
 
     setVisible(visible) {
         this.mapGroup.visible = visible;
+        if (!visible) this.clearMap();
     }
 
     /**
@@ -77,20 +75,21 @@ export class TileMapManager {
      * @param {THREE.Camera} camera 
      */
     update(camera) {
-        if (!this.minTile || !this.maxTile) return;
+        if (!this.mapGroup.visible || !this.minTile || !this.maxTile) return;
 
         // Update Frustum
         const frustum = new THREE.Frustum();
         const projScreenMatrix = new THREE.Matrix4();
         projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-        frustum.setFromProjectionMatrix(projScreenMatrix);
+        frustum.setFromProjectionMatrix(projScreenMatrix, camera.coordinateSystem, camera.reversedDepth);
 
         // Check all potential tiles
         for (let x = this.minTile.x; x <= this.maxTile.x; x++) {
             for (let y = this.minTile.y; y <= this.maxTile.y; y++) {
                 const key = `${this.zoom}_${x}_${y}`;
 
-                if (this.tiles.has(key)) continue; // Already loaded
+                const existing = this.tiles.get(key);
+                if (existing && (!existing.retryAt || existing.retryAt > performance.now())) continue;
 
                 // Check Visibility
                 const bounds = GisUtils.tileToWebMercator(x, y, this.zoom);
@@ -113,76 +112,54 @@ export class TileMapManager {
         }
     }
 
-    loadTile(x, y, key, minX, maxX, minZ, maxZ) {
-        // Mark as loading to prevent duplicate requests
-        this.tiles.set(key, { loading: true });
-
-        // Use GisUtils to calculate scene positions directly if needed, 
-        // but here we already have the relative coordinates (minX, etc.) passed in from update()
-        // which were calculated using GisUtils.tileToWebMercator and the center offset.
-        // This aligns with the "Layer 2" philosophy where the loader relies on the math layer.
-
-        const width = maxX - minX;
-        const depth = maxZ - minZ; // Z size
-
-        const geometry = new THREE.PlaneGeometry(width, depth);
-        geometry.rotateX(-Math.PI / 2);
-
-        const centerX = (minX + maxX) / 2;
-        const centerZ = (minZ + maxZ) / 2;
-
-        // Tianditu WMTS URL
-        const url = `https://t0.tianditu.gov.cn/img_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=img&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX=${this.zoom}&TILEROW=${y}&TILECOL=${x}&tk=${this.token}`;
-
-        const loader = new THREE.TextureLoader();
-        loader.crossOrigin = 'anonymous';
-
-        loader.load(url, (texture) => {
-            texture.colorSpace = THREE.SRGBColorSpace;
-            const material = new THREE.MeshBasicMaterial({
-                map: texture,
-                side: THREE.DoubleSide,
-                clippingPlanes: this.clippingEnabled ? this.clippingPlanes : [],
-                clipIntersection: false
-            });
-
-            const mesh = new THREE.Mesh(geometry, material);
-            mesh.position.set(centerX, 0, centerZ);
-
-            // Add annotation layer (cia_w) similar to the demo
-            this.loadAnnotation(x, y, width, depth, centerX, centerZ, mesh);
-
-            this.mapGroup.add(mesh);
-            this.tiles.set(key, mesh);
-        }, undefined, () => {
-            this.tiles.delete(key); // Retry on fail
+    async loadTexture(layer, x, y, signal) {
+        const url = `https://t0.tianditu.gov.cn/${layer}/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer.split('_')[0]}&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX=${this.zoom}&TILEROW=${y}&TILECOL=${x}&tk=${this.token}`;
+        const response = await fetch(url, { signal });
+        if (!response.ok) throw new Error('WMTS HTTP ' + response.status);
+        const image = await createImageBitmap(await response.blob(), {
+            imageOrientation: 'flipY', premultiplyAlpha: 'none'
         });
+        // 清图可能发生在异步解码期间。
+        if (signal.aborted) {
+            image.close();
+            return null;
+        }
+        const texture = new THREE.Texture(image);
+        texture.flipY = false;
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.needsUpdate = true;
+        texture.addEventListener('dispose', () => image.close());
+        return texture;
     }
 
-    loadAnnotation(x, y, width, depth, centerX, centerZ, parentMesh) {
-        const url = `https://t0.tianditu.gov.cn/cia_w/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=cia&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles&TILEMATRIX=${this.zoom}&TILEROW=${y}&TILECOL=${x}&tk=${this.token}`;
+    async loadTile(x, y, key, minX, maxX, minZ, maxZ) {
+        const { signal } = this.requests;
+        this.tiles.set(key, { loading: true });
+        try {
+            const map = await this.loadTexture('img_w', x, y, signal);
+            if (!map || signal.aborted) return map?.dispose();
 
-        const loader = new THREE.TextureLoader();
-        loader.crossOrigin = 'anonymous';
+            const geometry = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ).rotateX(-Math.PI / 2);
+            const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
+            mesh.position.set((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
+            this.mapGroup.add(mesh);
+            this.tiles.set(key, mesh);
 
-        loader.load(url, (texture) => {
-            texture.colorSpace = THREE.SRGBColorSpace;
-            const material = new THREE.MeshBasicMaterial({
-                map: texture,
-                transparent: true,
-                side: THREE.DoubleSide,
-                depthWrite: false, // Don't write to depth buffer for overlays
-                polygonOffset: true,
-                polygonOffsetFactor: -1, // Pull towards camera
-                polygonOffsetUnits: -1,
-                clippingPlanes: this.clippingEnabled ? this.clippingPlanes : [],
-                clipIntersection: false
-            });
-            const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, depth).rotateX(-Math.PI / 2), material);
-            // No physical offset needed when using polygonOffset, but keeping a tiny one doesn't hurt
-            mesh.position.y = 0.001;
-            parentMesh.add(mesh);
-        });
+            const annotation = await this.loadTexture('cia_w', x, y, signal);
+            if (!annotation || signal.aborted) return annotation?.dispose();
+            // 对数深度下微小偏移会使斜视的注记出现条纹。共用底图的顶点和变换，
+            // 在透明通道允许等深度通过，仍由近处的建筑遮挡注记。
+            const labels = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+                map: annotation, transparent: true, side: THREE.DoubleSide,
+                depthWrite: false, depthFunc: THREE.LessEqualDepth
+            }));
+            mesh.add(labels);
+        } catch (error) {
+            if (signal.aborted) return;
+            // 注记失败保留影像，影像失败限频重试，避免每帧重发。
+            if (this.tiles.get(key)?.loading) this.tiles.set(key, { retryAt: performance.now() + 5000 });
+            console.warn('[TileMapManager] 瓦片加载失败', key, error);
+        }
     }
 
     calculateOptimalZoom(minX, maxX, minY, maxY) {
@@ -204,12 +181,21 @@ export class TileMapManager {
     }
 
     clearMap() {
+        this.requests.abort();
+        this.requests = new AbortController();
+        for (const tile of this.mapGroup.children) {
+            tile.geometry.dispose(); // 影像和注记共用平面
+            tile.traverse(mesh => {
+                mesh.material.map.dispose();
+                mesh.material.dispose();
+            });
+        }
         this.mapGroup.clear();
         this.tiles.clear();
     }
 
     dispose() {
-        this.clearMap();
+        this.setVisible(false);
         this.scene.remove(this.mapGroup);
     }
 }

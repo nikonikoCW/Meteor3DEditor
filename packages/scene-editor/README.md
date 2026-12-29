@@ -14,7 +14,7 @@
 |------|------|------|
 | Vue 3 | ^3.5.25 | 前端框架 (Composition API + JavaScript) |
 | Vite | ^7.2.4 | 构建工具 |
-| Three.js | ^0.181.2 | 3D 渲染引擎 |
+| Three.js | 0.188.0 | 3D 渲染引擎 |
 | Pinia | ^3.0.4 | 状态管理 |
 | vue-router | ^4.6.3 | 路由管理 |
 

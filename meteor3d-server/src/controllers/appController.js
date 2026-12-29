@@ -1,5 +1,17 @@
 const App = require('../models/App');
 const mongoose = require('mongoose');
+const { packApp, unpackApp, hasActiveContent } = require('../services/appTransfer');
+const { prepareAppThumbnail, writeAppThumbnail, removeAppThumbnail } = require('../services/appThumbnail');
+
+function saveNewApp({ name, description, canvas, widgets }) {
+    return App.create({
+        appId: new mongoose.Types.ObjectId().toString(),
+        name: name || '未命名应用',
+        description: description || '',
+        canvas: canvas || { width: 1920, height: 1080, background: '#1a1a1a' },
+        widgets: widgets || []
+    });
+}
 
 /**
  * 获取应用列表（支持分页）
@@ -121,20 +133,7 @@ exports.getApp = async (req, res) => {
  */
 exports.createApp = async (req, res) => {
     try {
-        const { name, description, canvas, widgets } = req.body;
-
-        // 使用 mongoose ObjectId 生成唯一 ID
-        const appId = new mongoose.Types.ObjectId().toString();
-
-        const app = new App({
-            appId,
-            name: name || '未命名应用',
-            description: description || '',
-            canvas: canvas || { width: 1920, height: 1080, background: '#1a1a1a' },
-            widgets: widgets || []
-        });
-
-        await app.save();
+        const app = await saveNewApp(req.body);
 
         res.json({
             success: true,
@@ -148,6 +147,40 @@ exports.createApp = async (req, res) => {
             success: false,
             error: '创建应用失败: ' + error.message
         });
+    }
+};
+
+exports.exportApp = async (req, res) => {
+    try {
+        const app = await App.findOne({ appId: req.params.id }).lean();
+        if (!app) return res.status(404).json({ success: false, error: '应用不存在' });
+        res.attachment(`${app.appId}.meteor3d-app.json`).json(packApp(app));
+    } catch (error) {
+        console.error('导出应用失败:', error);
+        res.status(500).json({ success: false, error: '导出应用失败' });
+    }
+};
+
+exports.importApp = async (req, res) => {
+    let appData;
+    try {
+        appData = unpackApp(req.body?.file);
+    } catch (error) {
+        return res.status(400).json({ success: false, error: error.message });
+    }
+    if (hasActiveContent(appData) && req.body.allowActiveContent !== true) {
+        return res.status(409).json({
+            success: false,
+            code: 'APP_IMPORT_TRUST_REQUIRED',
+            error: '此文件包含图表脚本或标签模板。确认信任文件来源后再导入。'
+        });
+    }
+    try {
+        const app = await saveNewApp(appData);
+        res.status(201).json({ success: true, appId: app.appId });
+    } catch (error) {
+        console.error('导入应用失败:', error);
+        res.status(500).json({ success: false, error: '导入应用失败' });
     }
 };
 
@@ -194,6 +227,40 @@ exports.updateApp = async (req, res) => {
 };
 
 /**
+ * 替换应用封面
+ */
+exports.uploadAppThumbnail = async (req, res) => {
+    if (!req.file) return res.status(400).json({ success: false, error: '请选择要保存的封面图片' });
+
+    let image;
+    try {
+        image = await prepareAppThumbnail(req.file.buffer);
+    } catch {
+        return res.status(400).json({ success: false, error: '封面图片无效，请重新生成' });
+    }
+
+    let thumbnail;
+    try {
+        thumbnail = await writeAppThumbnail(image);
+        const previous = await App.findOneAndUpdate(
+            { appId: req.params.id },
+            { $set: { thumbnail } },
+            { returnDocument: 'before', projection: { thumbnail: 1 } }
+        );
+        if (!previous) {
+            await removeAppThumbnail(thumbnail);
+            return res.status(404).json({ success: false, error: '应用不存在' });
+        }
+        await removeAppThumbnail(previous.thumbnail);
+        res.json({ success: true, thumbnail });
+    } catch (error) {
+        await removeAppThumbnail(thumbnail);
+        console.error('保存应用封面失败:', error);
+        res.status(500).json({ success: false, error: '保存应用封面失败' });
+    }
+};
+
+/**
  * 删除应用
  */
 exports.deleteApp = async (req, res) => {
@@ -209,6 +276,7 @@ exports.deleteApp = async (req, res) => {
             });
         }
 
+        await removeAppThumbnail(result.thumbnail);
         res.json({
             success: true,
             message: '应用已删除'

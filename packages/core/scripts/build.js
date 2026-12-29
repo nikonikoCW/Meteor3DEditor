@@ -2,6 +2,7 @@ import { rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
+import { sdkResolve } from '../vite.config.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const entry = resolve(root, 'index.js');
@@ -10,6 +11,7 @@ const distDir = resolve(root, 'dist');
 const createConfig = ({ format, outDir, fileName, minify }) => ({
     root,
     configFile: false,
+    resolve: sdkResolve,
     build: {
         lib: {
             entry,

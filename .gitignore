@@ -9,6 +9,7 @@ meteor3d-server/uploads/
 Thumbs.db
 
 # Environment Variables
+/.meteor3d-live/
 
 
 #web 包

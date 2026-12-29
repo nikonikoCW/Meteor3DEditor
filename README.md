@@ -106,7 +106,7 @@ cd meteor3d-server && node app.js
 | 技术 | 版本 | 用途 |
 |------|------|------|
 | Vue 3 | ^3.5 | 前端框架 (Composition API) |
-| Three.js | ^0.181 | 3D 渲染引擎 |
+| Three.js | 0.188.0 | 3D 渲染引擎 |
 | Vite | ^7.2 | 构建工具 |
 | Pinia | ^3.0 | 状态管理 |
 

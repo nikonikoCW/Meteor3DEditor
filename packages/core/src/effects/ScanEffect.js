@@ -1,10 +1,11 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { uniform, uv, texture, vec2 } from 'three/tsl';
 import { BaseEffect } from './BaseEffect.js';
 import defaultScanTextureUrl from '../assets/beeNoise.png';
 
 export class ScanEffect extends BaseEffect {
-    constructor(manager, config) {
-        super(manager, config);
+    constructor(config) {
+        super(config);
         this.type = 'scan';
         this.init();
     }
@@ -20,84 +21,28 @@ export class ScanEffect extends BaseEffect {
 
         // 纹理加载
         const textureLoader = new THREE.TextureLoader();
-        const texture = textureLoader.load(textureUrl);
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.wrapT = THREE.RepeatWrapping;
-        texture.repeat.set(2, 2);
+        const noiseTexture = textureLoader.load(textureUrl);
+        noiseTexture.wrapS = THREE.RepeatWrapping;
+        noiseTexture.wrapT = THREE.RepeatWrapping;
 
         // 几何体
         const geometry = new THREE.CircleGeometry(10, 32);
 
-        // 顶点着色器
-        const vertexShader = `
-            #include <common>
-            #include <logdepthbuf_pars_vertex>
-
-            varying vec2 vUv;
-            void main() {
-                vUv = uv;
-                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-                #include <logdepthbuf_vertex>
-            }
-        `;
-
-        // 片元着色器
-        const fragmentShader = `
-            #include <logdepthbuf_pars_fragment>
-
-            uniform sampler2D uTexture;
-            uniform float uRepeat;
-            uniform float uTime;
-            uniform vec3 uColor;
-            varying vec2 vUv;
-
-            void main() {
-                #include <logdepthbuf_fragment>
-
-                vec2 center = vec2(0.5, 0.5);
-                float dist = distance(vUv, center);
-                
-                // 动画半径
-                float radius = fract(uTime * 0.5) * 0.6;
-                
-                float ringWidth = 0.08;
-                
-                // 圆环计算
-                float outer = 1.0 - smoothstep(radius - 0.01, radius, dist);
-                float inner = 1.0 - smoothstep(radius - ringWidth - 0.01, radius - ringWidth, dist);
-                float ringShape = outer - inner;
-                
-                // 渐变
-                float gradient = (dist - (radius - ringWidth)) / ringWidth;
-                gradient = clamp(gradient, 0.0, 1.0);
-                
-                vec3 finalColor = uColor * ringShape;
-                
-                vec2 repeatedUv = vUv * uRepeat;
-                vec4 noise = texture2D(uTexture, repeatedUv);
-                
-                // 最终颜色混合
-                gl_FragColor = vec4(finalColor, gradient * ringShape * noise.r);
-            }
-        `;
-
-
-        // 材质
-        const material = new THREE.ShaderMaterial({
-            vertexShader: vertexShader,
-            fragmentShader: fragmentShader,
-            transparent: true,
-            uniforms: {
-                uTexture: { value: texture },
-                uRepeat: { value: repeat },
-                uTime: { value: 0.0 },
-                uColor: { value: new THREE.Color(color) }
-            },
-            side: THREE.DoubleSide,
-            depthTest: true,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending
+        const material = new THREE.MeshBasicNodeMaterial({
+            transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide
         });
+        const uTime = uniform(0);
+        const uRepeat = uniform(repeat);
+        const uColor = uniform(new THREE.Color(color));
+        this.nodes = { uTime, uRepeat, uColor };
+        this.texture = noiseTexture;
+        const dist = uv().sub(vec2(0.5)).length();
+        const radius = uTime.mul(0.5).fract().mul(0.6);
+        const inner = radius.sub(0.08);
+        const ring = dist.smoothstep(inner.sub(0.01), inner).sub(dist.smoothstep(radius.sub(0.01), radius));
+        const gradient = dist.sub(inner).div(0.08).clamp();
+        material.colorNode = uColor.mul(ring);
+        material.opacityNode = gradient.mul(ring).mul(texture(noiseTexture, uv().mul(uRepeat)).r);
 
         this.mesh = new THREE.Mesh(geometry, material);
 
@@ -107,17 +52,22 @@ export class ScanEffect extends BaseEffect {
         this.mesh.scale.setScalar(scale);
     }
 
+    dispose() {
+        this.texture.dispose();
+        super.dispose();
+    }
+
     update(dt, time) {
-        if (this.mesh && this.mesh.material.uniforms) {
-            this.mesh.material.uniforms.uTime.value = time;
+        if (this.mesh && this.nodes) {
+            this.nodes.uTime.value = time;
         }
     }
 
     setParams(params) {
         if (!this.mesh) return;
-        const uniforms = this.mesh.material.uniforms;
+        const uniforms = this.nodes;
 
-        if (params.color) uniforms.uColor.value.set(params.color);
+        if (params.color !== undefined) uniforms.uColor.value.set(params.color);
         if (params.repeat !== undefined) uniforms.uRepeat.value = params.repeat;
 
         if (params.position) {

@@ -18,9 +18,9 @@
     },
     "dependencies": {
         "3d-tiles-renderer": "^0.4.24",
-        "@sparkjsdev/spark": "^2.1.0",
+        "@meteor3d/gaussian-splat": "workspace:*",
         "@tweenjs/tween.js": "^25.0.0",
-        "three": "^0.184.0",
+        "three": "0.188.0",
         "three-mesh-bvh": "^0.9.10"
     },
     "devDependencies": {

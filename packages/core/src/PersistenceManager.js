@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GaussianSplatRenderer, SplatMesh } from '@meteor3d/gaussian-splat';
 import { createModelLoader } from './utils/ModelLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { TilesRenderer } from '3d-tiles-renderer';
@@ -38,6 +39,9 @@ export class PersistenceManager {
         this.objectMap = new Map();
         this.disposed = false;
         this.pendingSplatMeshes = new Set();
+        this.pendingTilesets = new Set();
+        this.hasMissingTilesets = false;
+        this.hasMissingSplats = false;
 
         this.modelLoader = createModelLoader(sceneManager.renderer, {
             dracoPath: options.dracoPath || PersistenceManager.dracoPath,
@@ -108,7 +112,8 @@ export class PersistenceManager {
      * @returns {number[]|null}
      */
     getTilesetTransformElements(tilesRenderer) {
-        const transform = tilesRenderer.root?.transform || tilesRenderer.root?.cached?.transform;
+        // engineData.transform 在源文件未提供矩阵时也有单位矩阵，不能当成 ECEF 定位。
+        const transform = tilesRenderer.root?.transform;
         if (!transform) return null;
         if (Array.isArray(transform)) return transform;
         if (transform.elements) return transform.elements;
@@ -128,6 +133,7 @@ export class PersistenceManager {
         }
 
         const position = new THREE.Vector3(transform[12], transform[13], transform[14]);
+        if (position.lengthSq() === 0) return false;
         const east = new THREE.Vector3(transform[0], transform[1], transform[2]).normalize();
         const north = new THREE.Vector3(transform[4], transform[5], transform[6]).normalize();
         const up = new THREE.Vector3(transform[8], transform[9], transform[10]).normalize();
@@ -227,7 +233,7 @@ export class PersistenceManager {
         const records = [];
         const visited = new Set();
         for (const trackedRoot of this.sceneManager.objects) {
-            trackedRoot.traverse((node) => {
+            const recordNode = (node) => {
                 if (node.userData.isInternalHelper) return;
                 if (visited.has(node)) return;
                 visited.add(node);
@@ -245,7 +251,10 @@ export class PersistenceManager {
                     rotation: { x: node.rotation.x, y: node.rotation.y, z: node.rotation.z },
                     scale: { x: node.scale.x, y: node.scale.y, z: node.scale.z }
                 });
-            });
+            };
+            // 流式加载的 LOD 节点属于 TilesRenderer，保存场景时只记录外层对象。
+            if (trackedRoot.userData.tilesRenderer) recordNode(trackedRoot);
+            else trackedRoot.traverse(recordNode);
         }
         return records;
     }
@@ -646,7 +655,7 @@ export class PersistenceManager {
      * @param {Object} data - 存储的数据
      * @returns {Promise<THREE.Object3D>} 恢复后的对象
      */
-    async deserializeObject(data) {
+    async deserializeObject(data, resolveResourceUrl = url => url) {
         if (data.type === 'GLTFModel') {
             const model = await this.loadGLTFModel(data.url, {
                 assignBids: false,
@@ -670,27 +679,17 @@ export class PersistenceManager {
             }
             return model;
         } else if (data.type === 'Tileset') {
-            const tileset = await this.loadTileset(data.url);
+            const tileset = await this.loadTileset(resolveResourceUrl(data.url));
+            tileset.userData.modelUrl = data.url;
             tileset.userData.bid = data.bid || data.id || generateBid();
             tileset.name = data.name || 'Tileset';
             if (data.visible !== undefined) tileset.visible = data.visible;
-
-            // 根元数据异步加载，自动定位可能在本方法返回后才执行；
-            // 暂存持久化变换，以便回调最终恢复用户保存的变换值。
-            const persistedTransform = {
-                position: data.position,
-                rotation: data.rotation,
-                scale: data.scale
-            };
-            tileset.userData.pendingPersistedTransform = persistedTransform;
-            this.applySerializedTransform(tileset, persistedTransform);
-
-            if (tileset.userData.tilesetPlacementComplete) {
-                delete tileset.userData.pendingPersistedTransform;
-            }
+            // 根节点已完成定位，用户保存的变换优先。
+            this.applySerializedTransform(tileset, data);
             return tileset;
         } else if (data.type === 'GaussianSplat') {
-            const splat = await this.loadGaussianSplat(data.url);
+            const splat = await this.loadGaussianSplat(resolveResourceUrl(data.url), data.format);
+            splat.userData.modelUrl = data.url;
             splat.userData.bid = data.bid || data.id || generateBid();
             splat.name = data.name || 'Gaussian Splat';
             if (data.visible !== undefined) splat.visible = data.visible;
@@ -737,7 +736,7 @@ export class PersistenceManager {
                 geometry = new THREE.BoxGeometry(1, 1, 1);
             }
             const material = new THREE.MeshStandardMaterial({
-                color: data.material.color || 0xffffff,
+                color: data.material.color ?? 0xffffff,
                 roughness: data.material.roughness ?? 0.5,
                 metalness: data.material.metalness ?? 0.5,
                 emissive: data.material.emissive ?? 0x000000,
@@ -830,153 +829,95 @@ export class PersistenceManager {
      * @returns {Promise<THREE.Group>} 包装 TilesRenderer 的 Group
      */
     async loadTileset(url) {
-        // console.log('正在加载 3D Tiles:', url);
+        if (!url) throw new Error('缺少 3D Tiles 根文件地址');
+        const manager = this.sceneManager;
+        await Promise.all([manager.rendererReady, this.modelLoader.ready]);
+        if (this.disposed || manager.disposed) throw new Error('3D Tiles 加载已取消');
 
-        return new Promise((resolve, reject) => {
-            try {
-                const tilesRenderer = new TilesRenderer(url);
-                tilesRenderer.fetchOptions = {
-                    ...tilesRenderer.fetchOptions,
-                    mode: 'cors'
-                };
-                tilesRenderer.setCamera(this.sceneManager.camera);
-                tilesRenderer.setResolutionFromRenderer(this.sceneManager.camera, this.sceneManager.renderer);
-
-                // 创建包装 Group
-                const wrapper = new THREE.Group();
-                wrapper.add(tilesRenderer.group);
-                wrapper.userData.modelType = 'Tileset';
-                wrapper.userData.modelUrl = url;
-                wrapper.userData.tilesRenderer = tilesRenderer;
-                wrapper.userData.tilesetPlacementComplete = false;
-                wrapper.name = 'Tileset';
-
-                let placed = false;
-                const placeTileset = () => {
-                    if (placed) return;
-
-                    const hasRuntimeTransform = wrapper.userData.positionModified
-                        || wrapper.userData.rotationModified
-                        || wrapper.userData.scaleModified;
-                    const runtimeTransform = hasRuntimeTransform
-                        ? {
-                            position: {
-                                x: wrapper.position.x,
-                                y: wrapper.position.y,
-                                z: wrapper.position.z
-                            },
-                            rotation: {
-                                x: wrapper.rotation.x,
-                                y: wrapper.rotation.y,
-                                z: wrapper.rotation.z
-                            },
-                            scale: {
-                                x: wrapper.scale.x,
-                                y: wrapper.scale.y,
-                                z: wrapper.scale.z
-                            }
-                        }
-                        : null;
-
-                    const transform = this.getTilesetTransformElements(tilesRenderer);
-                    if (transform) {
-                        placed = this.placeGeoreferencedTileset(tilesRenderer, wrapper, transform);
-                    }
-
-                    if (!placed) {
-                        placed = this.placeLocalTilesetFallback(tilesRenderer);
-                    }
-
-                    if (placed) {
-                        // 自动定位不得覆盖已经从场景数据库恢复的对象变换。
-                        const finalTransform = runtimeTransform
-                            || wrapper.userData.pendingPersistedTransform;
-                        if (finalTransform) {
-                            this.applySerializedTransform(
-                                wrapper,
-                                finalTransform
-                            );
-                            delete wrapper.userData.pendingPersistedTransform;
-                        }
-                        wrapper.userData.tilesetPlacementComplete = true;
-                    }
-                };
-
-                // 根元数据与模型内容可能通过不同事件到达，此处尝试完成一次定位。
-                tilesRenderer.addEventListener('load-tile-set', placeTileset);
-                tilesRenderer.addEventListener('load-model', placeTileset);
-
-                tilesRenderer.addEventListener('load-tile-set-error', (event) => {
-                    console.error('3D Tiles 加载失败:', event);
-                });
-
-                // 注册到 SceneManager 的动画循环中更新
-                if (!this.sceneManager._tilesets) {
-                    this.sceneManager._tilesets = [];
-                }
-                this.sceneManager._tilesets.push(tilesRenderer);
-
-                resolve(wrapper);
-            } catch (error) {
-                console.error('3D Tiles 初始化失败:', error);
-                reject(error);
-            }
-        });
-    }
-
-    /**
-     * 确保 SparkRenderer 已加入场景
-     * @returns {SparkRenderer}
-     */
-    async ensureSparkRenderer() {
-        if (this.disposed || this.sceneManager?.disposed) {
-            throw new Error('Cannot create SparkRenderer after disposal');
-        }
-        if (!this.sceneManager._sparkRenderer) {
-            const { SparkRenderer } = await import('@sparkjsdev/spark');
-            if (this.disposed || this.sceneManager?.disposed) {
-                throw new Error('Cannot create SparkRenderer after disposal');
-            }
-            const sparkRenderer = new SparkRenderer({
-                renderer: this.sceneManager.renderer
-            });
-            this.sceneManager.scene.add(sparkRenderer);
-            this.sceneManager._sparkRenderer = sparkRenderer;
-        }
-
-        return this.sceneManager._sparkRenderer;
-    }
-
-    /**
-     * 加载高斯泼溅
-     * @param {string} url - 高斯泼溅文件 URL
-     * @returns {Promise<THREE.Object3D>} 高斯泼溅对象
-     */
-    async loadGaussianSplat(url) {
-        let splat = null;
+        const tiles = new TilesRenderer(new URL(url, document.baseURI).href);
+        const controller = new AbortController();
+        this.pendingTilesets.add(controller);
         try {
-            await this.ensureSparkRenderer();
-
-            const { SplatMesh } = await import('@sparkjsdev/spark');
-            if (this.disposed || this.sceneManager?.disposed) {
-                throw new Error('Gaussian splat load cancelled');
-            }
-
-            splat = new SplatMesh({
-                url,
-                // Spark 原生拾取会逐个扫描全部 splat；点击改由 BVH 代理负责。
-                raycastable: false
+            tiles.fetchOptions = { ...tiles.fetchOptions, mode: 'cors', signal: controller.signal };
+            // 每个瓦片集独立管理相对路径，解码器沿用主画布检测到的 GPU 能力。
+            tiles.manager.addHandler(/\.gl(b|tf)$/i, this.modelLoader.createGLTFLoader(tiles.manager));
+            // 只等待根元数据。后续各级内容仍由主帧循环按需请求。
+            await new Promise((resolve, reject) => {
+                const finish = error => {
+                    tiles.removeEventListener('load-root-tileset', loaded);
+                    tiles.removeEventListener('load-error', failed);
+                    controller.signal.removeEventListener('abort', cancel);
+                    if (error) reject(error);
+                    else resolve();
+                };
+                const loaded = () => finish();
+                const failed = event => finish(event.error || new Error('3D Tiles 根文件加载失败'));
+                const cancel = () => finish(controller.signal.reason);
+                tiles.addEventListener('load-root-tileset', loaded);
+                tiles.addEventListener('load-error', failed);
+                controller.signal.addEventListener('abort', cancel, { once: true });
+                tiles.update();
             });
-            this.pendingSplatMeshes.add(splat);
+
+            if (this.disposed || manager.disposed) throw new Error('3D Tiles 加载已取消');
+            const wrapper = new THREE.Group();
+            wrapper.name = 'Tileset';
+            wrapper.userData.modelType = 'Tileset';
+            wrapper.userData.modelUrl = url;
+            wrapper.userData.tilesRenderer = tiles;
+            wrapper.add(tiles.group);
+            const transform = this.getTilesetTransformElements(tiles);
+            wrapper.userData.tilesetPlacementComplete =
+                this.placeGeoreferencedTileset(tiles, wrapper, transform) || this.placeLocalTilesetFallback(tiles);
+            manager.syncTilesetCamera(tiles);
+            manager._tilesets.push(tiles);
+            return wrapper;
+        } catch (error) {
+            tiles.dispose();
+            throw error;
+        } finally {
+            this.pendingTilesets.delete(controller);
+        }
+    }
+
+    // rendererReady 之后同步检查并创建，避免多个并发加载各建一个批次。
+    async ensureGaussianRenderer() {
+        const manager = this.sceneManager;
+        await manager.rendererReady;
+        if (this.disposed || manager.disposed) throw new Error('高斯模型加载已取消');
+        if (!manager._gaussianRenderer) {
+            const batch = new GaussianSplatRenderer({ renderer: manager.renderer });
+            batch.name = 'GaussianSplatRenderer';
+            batch.userData.isInternalHelper = true;
+            batch.userData.excludeFromTriangleStats = true;
+            batch.userData.excludeFromCameraFit = true;
+            batch.raycast = () => {};
+            manager.scene.add(batch);
+            manager._gaussianRenderer = batch;
+        }
+        return manager._gaussianRenderer;
+    }
+
+    /** format 仅用于已知格式的临时 URL 或经确认的 SOG 压缩包。 */
+    async loadGaussianSplat(url, format) {
+        const path = url?.split(/[?#]/, 1)[0] || '';
+        const extension = path.match(/\.([^./]+)$/)?.[1].toLowerCase();
+        if (extension === 'ply' || extension === 'sog') format = extension;
+        else if (/(^|\/)meta\.json$/i.test(path)) format = 'sog';
+        else if (!path || (extension && !(extension === 'zip' && format === 'sog')) ||
+            !['ply', 'sog'].includes(format)) {
+            throw new Error('不支持的高斯模型格式（' + (extension || '未知') + '），仅支持高斯 PLY 和 SOG');
+        }
+
+        const batch = await this.ensureGaussianRenderer();
+        if (this.disposed || this.sceneManager.disposed) throw new Error('高斯模型加载已取消');
+        const splat = new SplatMesh({ url, format });
+        this.pendingSplatMeshes.add(splat);
+        try {
             await splat.initialized;
 
-            this.pendingSplatMeshes.delete(splat);
-
-            if (this.disposed || this.sceneManager?.disposed) {
-                splat.dispose();
-                splat = null;
-                throw new Error('Gaussian splat load cancelled');
-            }
+            if (this.disposed || this.sceneManager.disposed) throw new Error('高斯模型加载已取消');
+            batch.validateAddition(this.sceneManager.scene, splat);
             const wrapper = new THREE.Group();
             wrapper.userData.modelType = 'GaussianSplat';
             wrapper.userData.modelUrl = url;
@@ -984,27 +925,26 @@ export class PersistenceManager {
 
             wrapper.userData.splatMesh = splat;
             const box = splat.getBoundingBox(false);
-            if (!box.isEmpty()) {
-                const collider = createGaussianSplatCollider(splat, box);
-                const center = box.getCenter(new THREE.Vector3());
-                splat.position.sub(center);
-                wrapper.userData.pivotOffset = center.toArray();
-                collider.userData.selectionRoot = wrapper;
-                splat.add(collider);
-                wrapper.userData.splatCollider = collider;
-            }
+            if (box.isEmpty()) throw new Error('高斯模型没有可用数据');
+            splat.userData.focusBox = splat.getFocusBox(box);
+            splat.userData.isInternalHelper = true;
+            const collider = createGaussianSplatCollider(splat, box);
+            const center = box.getCenter(new THREE.Vector3());
+            splat.position.sub(center);
+            wrapper.userData.pivotOffset = center.toArray();
+            collider.userData.selectionRoot = wrapper;
+            splat.add(collider);
+            wrapper.userData.splatCollider = collider;
 
             splat.userData.selectionRoot = wrapper;
             wrapper.add(splat);
 
             return wrapper;
         } catch (error) {
-            if (splat) {
-                this.pendingSplatMeshes.delete(splat);
-                if (this.disposed || this.sceneManager?.disposed) splat.dispose();
-            }
-            console.error('高斯泼溅初始化失败:', error);
+            splat.dispose();
             throw error;
+        } finally {
+            this.pendingSplatMeshes.delete(splat);
         }
     }
 
@@ -1218,17 +1158,21 @@ export class PersistenceManager {
             }
         }
 
+        if (this.sceneManager.gisConfig && !metadata.gisConfig) {
+            this.sceneManager.clearGisConfig();
+            this.sceneManager.gisConfig = null;
+        }
         if (metadata.gisConfig) {
             const gisConfig = metadata.gisConfig;
             try {
                 this.sceneManager.setGisConfig(gisConfig);
 
                 const showGrid = options.showGrid ?? gisConfig.gridVisible;
-                if (showGrid && gisConfig.size) {
+                if (gisConfig.enable !== false && showGrid && gisConfig.size) {
                     this.sceneManager.setGridHelper(true, gisConfig.size, gisConfig.size);
                 }
 
-                if (gisConfig.showBaseMap && gisConfig.baseMapUrl) {
+                if (gisConfig.enable !== false && gisConfig.showBaseMap && gisConfig.baseMapUrl) {
                     this.sceneManager.setBaseMap(
                         resolveResourceUrl(gisConfig.baseMapUrl),
                         gisConfig.bounds,
@@ -1267,7 +1211,7 @@ export class PersistenceManager {
             });
 
             try {
-                const object = await this.deserializeObject(data);
+                const object = await this.deserializeObject(data, resolveResourceUrl);
                 if (!object || !this.sceneManager.addObject(object)) {
                     throw new Error('场景对象未能加入 SceneManager');
                 }
@@ -1307,6 +1251,8 @@ export class PersistenceManager {
             failedResources
         };
 
+        this.hasMissingSplats = failedObjects.some(object => object.type === 'GaussianSplat');
+        this.hasMissingTilesets = failedObjects.some(object => object.type === 'Tileset');
         this.sceneManager.setReady(result.complete);
         console.log(`✅ 场景加载完成: 成功 ${successCount}/${objects.length}`);
 
@@ -1341,6 +1287,8 @@ export class PersistenceManager {
      * @param {boolean} [options.allowIncomplete=false] - 是否显式允许保存未完整恢复的当前场景快照
      */
     async saveScene(options = {}) {
+        if (this.hasMissingSplats) throw new Error('高斯模型未完整加载，已禁止覆盖原场景');
+        if (this.hasMissingTilesets) throw new Error('3D Tiles 根文件未完整加载，已禁止覆盖原场景');
         const allowIncomplete = options.allowIncomplete === true;
         if (!this.sceneManager?.isReady && !allowIncomplete) {
             throw new Error('场景尚未完整加载，拒绝保存不完整的场景数据');
@@ -1411,6 +1359,8 @@ export class PersistenceManager {
         if (this.disposed) return;
         this.disposed = true;
 
+        for (const request of this.pendingTilesets) request.abort();
+        this.pendingTilesets.clear();
         for (const splat of this.pendingSplatMeshes) splat.dispose?.();
         this.pendingSplatMeshes.clear();
 

@@ -6,7 +6,15 @@ import { fileURLToPath } from 'url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
+// UMD 调用 loadScene 时 document.currentScript 已失效，不能用它定位独立 Worker。
+export const sdkResolve = {
+    alias: {
+        './createSplatWorker.js': resolve(__dirname, '../gaussian-splat/src/loaders/splat.worker.js') + '?worker&inline'
+    }
+};
+
 export default defineConfig({
+    resolve: sdkResolve,
     build: {
         lib: {
             entry: resolve(__dirname, 'index.js'),

@@ -32,7 +32,7 @@
 
     <!-- Position -->
     <div class="section" :key="'pos-' + forceUpdateKey">
-      <h4>位置 (Position)</h4>
+      <h4><button type="button" class="copy-title" title="复制位置 JSON" @click="copyVector(selectedObject.position)">位置 (Position)</button></h4>
       <div class="prop-row">
         <label>X</label>
         <input type="number" v-model.number="selectedObject.position.x" @change="onTransformChange('position')">
@@ -49,7 +49,12 @@
 
     <!-- Geographic Coordinates -->
     <div class="section" v-if="isGisEnabled" :key="'geo-' + forceUpdateKey">
-      <h4>地理坐标 (Lat/Lng/Height)</h4>
+      <h4>
+        <button type="button" class="copy-title" title="复制地理坐标 JSON"
+          @click="copyProperty({ lng: geoLng, lat: geoLat, height: geoHeight })">
+          地理坐标 (Lat/Lng/Height)
+        </button>
+      </h4>
       <div class="prop-row">
         <label>经度</label>
         <input type="number" step="0.000001" v-model.number="geoLng" @change="updatePositionFromGeo">
@@ -69,7 +74,12 @@
 
     <!-- Rotation -->
     <div class="section" :key="'rot-' + forceUpdateKey">
-      <h4>旋转 (Rotation)</h4>
+      <h4>
+        <button type="button" class="copy-title" title="复制旋转 JSON"
+          @click="copyVector(selectedObject.rotation, toDegrees)">
+          旋转 (Rotation)
+        </button>
+      </h4>
       <div class="prop-row">
         <label>X</label>
         <input type="number" :value="toDegrees(selectedObject.rotation.x)" @change="e => updateRotation('x', e.target.value)">
@@ -86,7 +96,7 @@
 
     <!-- Scale -->
     <div class="section" :key="'scale-' + forceUpdateKey">
-      <h4>缩放 (Scale)</h4>
+      <h4><button type="button" class="copy-title" title="复制缩放 JSON" @click="copyVector(selectedObject.scale)">缩放 (Scale)</button></h4>
       <div class="prop-row">
         <label>X</label>
         <input type="number" v-model.number="selectedObject.scale.x" @change="onTransformChange('scale')">
@@ -130,13 +140,22 @@ const localVisible = ref(true);
 const copyBid = async () => {
   const bid = selectedObject.value?.userData?.bid;
   if (!bid) return;
+  await copyText(String(bid));
+};
 
+const copyText = async (text) => {
   try {
-    await navigator.clipboard.writeText(String(bid));
+    await navigator.clipboard.writeText(text);
     message.success('复制成功');
   } catch (error) {
     message.error('复制失败');
   }
+};
+
+const copyProperty = (value) => copyText(JSON.stringify(value, null, 2));
+
+const copyVector = ({ x, y, z }, convert = value => value) => {
+  return copyProperty({ x: convert(x), y: convert(y), z: convert(z) });
 };
 
 // Sync local name when selected object changes
@@ -303,6 +322,21 @@ h4 {
   color: #888;
   font-weight: normal;
   text-transform: uppercase;
+}
+
+.copy-title {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-transform: inherit;
+  cursor: copy;
+}
+
+.copy-title:hover,
+.copy-title:focus-visible {
+  color: #fff;
 }
 
 .prop-row {

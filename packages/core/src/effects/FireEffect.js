@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { uniform, uv, texture, attribute, modelWorldMatrix, modelWorldMatrixInverse, cameraPosition, vec4 } from 'three/tsl';
 import { BaseEffect } from './BaseEffect.js';
 
 export class FireEffect extends BaseEffect {
@@ -55,81 +56,6 @@ export class FireEffect extends BaseEffect {
 
         fireTexture.colorSpace = THREE.SRGBColorSpace;
 
-        const vertexShader = `
-            #include <common>
-            #include <logdepthbuf_pars_vertex>
-
-            attribute vec3 offset;
-            attribute vec2 scale;
-            attribute float rotation;
-            attribute vec4 color;
-            attribute float blend;
-
-            uniform float time;
-
-            varying vec2 vUv;
-            varying vec4 vColor;
-            varying float vBlend;
-
-            void main() {
-                float angle = time * rotation;
-                vec3 vRotated = vec3(
-                    position.x * scale.x * cos(angle) - position.y * scale.y * sin(angle),
-                    position.y * scale.y * cos(angle) + position.x * scale.x * sin(angle),
-                    position.z
-                );
-
-                vUv = uv;
-                vColor = color;
-                vBlend = blend;
-
-                // 在世界空间构造圆柱公告板。offset 是网格局部坐标，必须先
-                // 经过 modelMatrix；否则特效移动后会错误地朝向相机。
-                vec3 worldCenter = (modelMatrix * vec4(offset, 1.0)).xyz;
-                vec3 worldUp = normalize(mat3(modelMatrix) * vec3(0.0, 1.0, 0.0));
-                vec3 worldRight = cross(worldCenter - cameraPosition, worldUp);
-                float rightLength = length(worldRight);
-                if (rightLength < 0.0001) {
-                    worldRight = normalize(mat3(modelMatrix) * vec3(1.0, 0.0, 0.0));
-                } else {
-                    worldRight /= rightLength;
-                }
-
-                float modelScaleX = length(modelMatrix[0].xyz);
-                float modelScaleY = length(modelMatrix[1].xyz);
-                vec3 worldPosition = worldCenter
-                    + worldRight * vRotated.x * modelScaleX
-                    + worldUp * vRotated.y * modelScaleY;
-                vec4 mvPosition = viewMatrix * vec4(worldPosition, 1.0);
-                gl_Position = projectionMatrix * mvPosition;
-                #include <logdepthbuf_vertex>
-            }
-        `;
-
-        const fragmentShader = `
-            #include <logdepthbuf_pars_fragment>
-
-            uniform sampler2D map;
-            uniform vec3 uColor;
-
-            varying vec2 vUv;
-            varying vec4 vColor;
-            varying float vBlend;
-
-            void main() {
-                #include <logdepthbuf_fragment>
-
-                vec4 texel = texture2D(map, vUv);
-                float alpha = texel.a * vColor.a * vBlend;
-                if (alpha < 0.001) discard;
-
-                // CustomBlending 使用预乘 alpha，颜色和透明度必须乘同一个 alpha。
-                gl_FragColor = vec4(texel.rgb * vColor.rgb * uColor * alpha, alpha);
-                #include <tonemapping_fragment>
-                #include <colorspace_fragment>
-            }
-        `;
-
         const geometry = new THREE.InstancedBufferGeometry();
         geometry.setAttribute(
             "position",
@@ -168,14 +94,11 @@ export class FireEffect extends BaseEffect {
         geometry.setAttribute("blend", new THREE.InstancedBufferAttribute(this.instanceArrays.blends, 1).setUsage(THREE.DynamicDrawUsage));
         geometry.instanceCount = 0;
 
-        const material = new THREE.ShaderMaterial({
-            uniforms: {
-                map: { value: fireTexture },
-                time: { value: 0 },
-                uColor: { value: new THREE.Color(this.config.color ?? '#ffffff') }
-            },
-            vertexShader,
-            fragmentShader,
+        const time = uniform(0);
+        const uColor = uniform(new THREE.Color(this.config.color ?? '#ffffff'));
+        this.nodes = { time, uColor };
+        const material = new THREE.MeshBasicNodeMaterial({
+            alphaTest: 0.001,
             side: THREE.DoubleSide,
             transparent: true,
             depthWrite: false,
@@ -185,6 +108,24 @@ export class FireEffect extends BaseEffect {
             blendDst: THREE.OneMinusSrcAlphaFactor
         });
 
+
+        // Keep each particle upright while facing the camera around the emitter's local Y.
+        const angle = time.mul(attribute('rotation', 'float'));
+        const xy = uv().sub(0.5).mul(attribute('scale', 'vec2'));
+        const x = xy.x.mul(angle.cos()).sub(xy.y.mul(angle.sin()));
+        const y = xy.y.mul(angle.cos()).add(xy.x.mul(angle.sin()));
+        const center = modelWorldMatrix.mul(vec4(attribute('offset', 'vec3'), 1)).xyz;
+        const up = modelWorldMatrix[1].xyz;
+        const axis = center.sub(cameraPosition).cross(up.normalize());
+        const right = axis.length().lessThan(0.0001).select(modelWorldMatrix[0].xyz,
+            axis.normalize().mul(modelWorldMatrix[0].xyz.length()));
+        const world = center.add(right.mul(x)).add(up.mul(y));
+        material.positionNode = modelWorldMatrixInverse.mul(vec4(world, 1)).xyz;
+        const texel = texture(fireTexture, uv());
+        const tint = attribute('color', 'vec4');
+        const alpha = texel.a.mul(tint.a).mul(attribute('blend', 'float'));
+        material.colorNode = texel.rgb.mul(tint.rgb).mul(uColor).mul(alpha);
+        material.opacityNode = alpha;
         this.mesh = new THREE.Mesh(geometry, material);
         this.mesh.position.set(position.x, position.y, position.z);
         this.mesh.scale.setScalar(this.config.scale ?? 1);
@@ -368,14 +309,14 @@ export class FireEffect extends BaseEffect {
         this.elapsedTime += delta;
         this.updateParticles(delta);
         this.uploadParticles();
-        this.mesh.material.uniforms.time.value = this.elapsedTime;
+        this.nodes.time.value = this.elapsedTime;
     }
 
     setParams(params) {
         if (!this.mesh) return;
-        const uniforms = this.mesh.material.uniforms;
+        const uniforms = this.nodes;
 
-        if (params.color) uniforms.uColor.value.set(params.color);
+        if (params.color !== undefined) uniforms.uColor.value.set(params.color);
         if (params.wind) {
             this.wind.set(params.wind.x ?? this.wind.x, params.wind.y ?? this.wind.y, params.wind.z ?? this.wind.z);
         }

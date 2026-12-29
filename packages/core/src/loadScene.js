@@ -1,4 +1,5 @@
 import { SceneManager } from './SceneManager.js';
+import { getSceneTree } from './sceneTree.js';
 import { PersistenceManager } from './PersistenceManager.js';
 
 /**
@@ -46,69 +47,68 @@ export async function loadScene({ sceneId, serverUrl, container, config = {} }) 
         container.appendChild(canvas);
     }
 
-    // 初始化场景管理器
-    const sceneManager = new SceneManager(canvas);
+    let sceneManager;
+    let persistenceManager;
+    let resizeObserver;
+    const dispose = () => {
+        resizeObserver?.disconnect();
+        persistenceManager?.dispose();
+        sceneManager?.dispose();
+        if (ownsCanvas) canvas.remove();
+    };
 
-    // 从服务器获取场景数据。对外入口只负责取数和生命周期编排，
-    // 实际恢复逻辑统一委托给 PersistenceManager.restoreScene。
-    const response = await fetch(`${serverUrl}/api/scene/load?sceneId=${sceneId}`);
-    if (!response.ok) {
-        throw new Error(`Failed to load scene: ${response.statusText}`);
-    }
-    const responseData = await response.json();
+    try {
+        sceneManager = new SceneManager(canvas);
+        await sceneManager.rendererReady;
 
-    if (!responseData.success) {
-        throw new Error(`Failed to load scene: ${responseData.message || 'Unknown error'}`);
-    }
+        // 从服务器获取场景数据。对外入口只负责取数和生命周期编排，
+        // 实际恢复逻辑统一委托给 PersistenceManager.restoreScene。
+        const response = await fetch(`${serverUrl}/api/scene/load?sceneId=${sceneId}`);
+        if (!response.ok) {
+            throw new Error(`Failed to load scene: ${response.statusText}`);
+        }
+        const responseData = await response.json();
 
-    const dracoPath = config.dracoPath || `${serverUrl}/draco/`;
-    const persistenceManager = new PersistenceManager(sceneManager, null, null, { dracoPath, ktx2Path: config.ktx2Path });
-    const loadResult = await persistenceManager.restoreScene({
-        objects: responseData.objects || [],
-        metadata: responseData.metadata || {}
-    }, {
-        serverUrl,
-        showGrid: config.showGrid,
-        syncEditorStore: false,
-        notifyFailures: false
-    });
+        if (!responseData.success) {
+            throw new Error(`Failed to load scene: ${responseData.message || 'Unknown error'}`);
+        }
 
-    if (config.fitCamera !== false) {
-        sceneManager.fitCameraToScene();
-    }
-    // ========== 5. 设置窗口自适应 ==========
-    let resizeObserver = null;
-    if (config.autoResize !== false) {
-        resizeObserver = new ResizeObserver((entries) => {
-            const entry = entries[0];
-            if (entry && entry.contentRect) {
-                const { width, height } = entry.contentRect;
-                sceneManager.onWindowResize(width, height);
-            }
+        const dracoPath = config.dracoPath || `${serverUrl}/draco/`;
+        persistenceManager = new PersistenceManager(sceneManager, null, null, { dracoPath, ktx2Path: config.ktx2Path });
+        const loadResult = await persistenceManager.restoreScene({
+            objects: responseData.objects || [],
+            metadata: responseData.metadata || {}
+        }, {
+            serverUrl,
+            showGrid: config.showGrid,
+            syncEditorStore: false,
+            notifyFailures: false
         });
-        resizeObserver.observe(container);
-    }
 
-    // ========== 6. 返回封装后的 API ==========
-    return createMeteor3DInstance({
-        sceneManager,
-        persistenceManager,
-        resizeObserver,
-        canvas,
-        ownsCanvas,
-        loadResult
-    });
+        if (config.fitCamera !== false) {
+            sceneManager.fitCameraToScene();
+        }
+        // ========== 5. 设置窗口自适应 ==========
+        if (config.autoResize !== false) {
+            resizeObserver = new ResizeObserver((entries) => {
+                const entry = entries[0];
+                if (entry && entry.contentRect) {
+                    const { width, height } = entry.contentRect;
+                    sceneManager.onWindowResize(width, height);
+                }
+            });
+            resizeObserver.observe(container);
+        }
+
+        return createMeteor3DInstance({ sceneManager, loadResult, dispose });
+    } catch (error) {
+        dispose();
+        throw error;
+    }
 }
 
-/**
- * 创建 Meteor3D 实例 API
- * 只暴露安全的公开方法，隐藏内部实现细节
- * 
- * @param {SceneManager} sceneManager 
- * @param {ResizeObserver} resizeObserver 
- * @returns {Meteor3DInstance}
- */
-function createMeteor3DInstance({ sceneManager, persistenceManager, resizeObserver, canvas, ownsCanvas, loadResult }) {
+/** 创建 Meteor3D 实例 API，隐藏内部实现细节。 */
+function createMeteor3DInstance({ sceneManager, loadResult, dispose }) {
     return {
         // ========== 基础状态与事件 ==========
         /** 获取场景是否就绪 */
@@ -121,6 +121,8 @@ function createMeteor3DInstance({ sceneManager, persistenceManager, resizeObserv
         off: (event, callback) => sceneManager.off(event, callback),
         /** Find a persistent scene node by BID. */
         getObjectByBid: (bid) => sceneManager.findObjectByBid(bid),
+        /** 获取已注册场景节点的树形快照，变换为局部坐标。 */
+        getSceneTree: () => getSceneTree(sceneManager),
         /**
          * 移动并旋转场景节点；重复调用会替换该节点正在执行的位移动画。
          * @param {string} bid - 持久化节点 BID。
@@ -261,9 +263,11 @@ function createMeteor3DInstance({ sceneManager, persistenceManager, resizeObserv
          * @param {string} options.content - HTML 内容
          * @param {Object} [options.style] - CSS 样式对象
          * @param {Object} [options.offset] - 屏幕像素偏移 {x, y}
-         * @returns {Label} 标签实例
+         * @returns {string|null} 标签 ID
          */
         createLabel: (options) => sceneManager.labelManager.createLabel(options),
+        /** 按 createLabel 返回的 ID 移除单个标签。 */
+        removeLabel: (id) => sceneManager.labelManager.removeLabel(id),
         /** 获取所有标签 */
         getLabels: () => sceneManager.labelManager.getLabels(),
         /** 清除所有标签 */
@@ -456,15 +460,7 @@ function createMeteor3DInstance({ sceneManager, persistenceManager, resizeObserv
 
         // ========== 生命周期 ==========
         /** 销毁实例，释放资源 */
-        dispose: () => {
-            resizeObserver?.disconnect();
-            persistenceManager?.dispose();
-            sceneManager.dispose();
-            if (ownsCanvas) {
-                canvas.remove();
-            }
-            // 未来可以在这里添加更多清理逻辑
-        },
+        dispose,
 
         // ========== 高级用法（不推荐直接使用） ==========
         /** 

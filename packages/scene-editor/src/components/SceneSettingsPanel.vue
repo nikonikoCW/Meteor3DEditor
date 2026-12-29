@@ -101,11 +101,11 @@
       </div>
       <div class="stats-display" v-if="showTriangleStats">
         <div class="stats-row">
-          <span class="stats-label">GPU 渲染三角形</span>
+          <span class="stats-label">每帧三角形折算数</span>
           <span class="stats-value">{{ triangleStats.rendered.toLocaleString() }}</span>
         </div>
         <div class="stats-row">
-          <span class="stats-label">场景总三角形</span>
+          <span class="stats-label">场景几何三角形</span>
           <span class="stats-value">{{ triangleStats.total.toLocaleString() }}</span>
         </div>
         <div class="stats-row">
@@ -116,6 +116,7 @@
           <span class="stats-label">纹理数量</span>
           <span class="stats-value">{{ triangleStats.textureCount.toLocaleString() }}</span>
         </div>
+        <div class="hint">每帧统计包含额外绘制，线框也按索引折算，因此可能高于场景面数。</div>
       </div>
 
       <div class="prop-row switch-row" style="margin-top: 12px;">

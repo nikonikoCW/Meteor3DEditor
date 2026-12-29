@@ -1,6 +1,24 @@
 import * as THREE from 'three';
 import { Tween, Easing } from '@tweenjs/tween.js';
 
+function expandObjectBounds(box, object) {
+    // 首次取景时内容瓦片可能尚未下载，使用根瓦片的稳定边界。
+    const tiles = object.userData?.tilesRenderer;
+    if (tiles) {
+        const bounds = new THREE.Box3();
+        const frame = new THREE.Matrix4();
+        if (tiles.getOrientedBoundingBox(bounds, frame)) {
+            tiles.group.updateWorldMatrix(true, false);
+            return box.union(bounds.applyMatrix4(frame.premultiply(tiles.group.matrixWorld)));
+        }
+    }
+    // 高斯模型本身没有 geometry，拾取代理的范围也不能代表完整模型。
+    const splat = object.userData?.splatMesh;
+    if (!splat?.userData.focusBox) return box.expandByObject(object, true);
+    splat.updateWorldMatrix(true, false);
+    return box.union(splat.userData.focusBox.clone().applyMatrix4(splat.matrixWorld));
+}
+
 const FOCUS_DIRECTIONS = Object.freeze({
     front: Object.freeze([0, 0, 1]),
     back: Object.freeze([0, 0, -1]),
@@ -153,7 +171,7 @@ export class CameraNavigationManager {
         if (!objects || objects.length === 0) return;
 
         const box = new THREE.Box3();
-        objects.forEach((object) => box.expandByObject(object, true));
+        objects.forEach((object) => expandObjectBounds(box, object));
         if (box.isEmpty()) return;
 
         const center = box.getCenter(new THREE.Vector3());
@@ -202,7 +220,7 @@ export class CameraNavigationManager {
 
         object.updateWorldMatrix(true, true);
 
-        const box = new THREE.Box3().setFromObject(object, true);
+        const box = expandObjectBounds(new THREE.Box3(), object);
         const center = box.isEmpty()
             ? object.getWorldPosition(new THREE.Vector3())
             : box.getCenter(new THREE.Vector3());
