@@ -26,7 +26,7 @@
     "draco3dgltf": "^1.5.7",
     "express": "^5.2.1",
     "meshoptimizer": "^1.0.0",
-    "mongoose": "^9.0.0",
+    "mongoose": "^9.13.6",
     "multer": "^2.0.2",
     "openai": "^6.33.0",
     "sharp": "0.32.6",
