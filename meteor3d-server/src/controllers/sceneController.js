@@ -1,5 +1,6 @@
 const SceneObject = require('../models/SceneObject');
 const Scene = require('../models/Scene');
+const validEnvironment = require('../models/environmentConfig');
 const { v4: uuidv4 } = require('uuid');
 const { generateBaseMap } = require('../services/baseMapGenerator');
 const fs = require('fs');
@@ -114,6 +115,11 @@ exports.createScene = async (req, res) => {
             sceneId: uuidv4(),
             name: name || '未命名场景',
             description: description || '',
+            // Only new scenes get the studio rig. Legacy scenes keep their saved lighting.
+            lightingConfig: {
+                enabled: true, ambient: 0.8, hemisphere: 1.8, key: 3, fill: 2, head: 1.5,
+                azimuth: 45, elevation: 50, exposure: 1.2
+            },
             objectCount: 0
         });
 
@@ -286,8 +292,16 @@ exports.saveScene = async (req, res) => {
             });
         }
 
-        // 保存只更新已有场景，不能将已删除的场景重新创建。
-        if (!await Scene.exists({ sceneId })) {
+        const environment = metadata.environmentConfig;
+        if (environment !== undefined && !validEnvironment(environment)) {
+            return res.status(400).json({ success: false, message: '无效的环境配置，请检查版本、贴图和参数范围' });
+        }
+        // Check compatibility before replacing any objects, including saves from older editors.
+        const existing = await Scene.findOne({ sceneId }).select('environmentConfig.version').lean();
+        if (!validEnvironment.canReplace(existing?.environmentConfig, environment)) {
+            return res.status(409).json({ success: false, message: '环境配置版本不兼容，请使用新版编辑器重新加载场景' });
+        }
+        if (!existing) {
             return res.status(404).json({
                 success: false,
                 code: 'SCENE_NOT_FOUND',
@@ -317,6 +331,7 @@ exports.saveScene = async (req, res) => {
         if (metadata.name) sceneData.name = metadata.name;
         if (metadata.description) sceneData.description = metadata.description;
         if (metadata.thumbnail) sceneData.thumbnail = metadata.thumbnail;
+        if (environment !== undefined) sceneData.environmentConfig = environment;
         if (metadata.environmentUrl !== undefined) sceneData.environmentUrl = metadata.environmentUrl; // 保存环境贴图 URL
         if (metadata.cameraFar !== undefined) sceneData.cameraFar = metadata.cameraFar; // 保存相机的远裁切面
         if (metadata.lightingConfig !== undefined) sceneData.lightingConfig = metadata.lightingConfig;

@@ -31,6 +31,7 @@ export class SnowManager {
 
         this.nodes = {
             uTime: uniform(0),
+            uBrightness: uniform(1),
             uSpeedScale: uniform(this.config.speed),
             uSizeScale: uniform(this.config.size),
             uColor: uniform(new THREE.Color(this.config.color)),
@@ -83,7 +84,7 @@ export class SnowManager {
         material.positionNode = cameraPosition.add(offset).add(cameraWorldMatrix.mul(vec4(local, 0)).xyz);
         const fade = offset.abs().div(bounds).smoothstep(0.36, 0.45).oneMinus();
         const visibility = varying(fade.x.mul(fade.y).mul(fade.z));
-        material.colorNode = uColor;
+        material.colorNode = uColor.mul(this.nodes.uBrightness);
         material.opacityNode = uv().sub(0.5).length().smoothstep(0.3, 0.5).oneMinus().mul(visibility).mul(uOpacity);
         material.alphaTest = 0.01;
         material.blending = THREE.AdditiveBlending;
@@ -95,6 +96,10 @@ export class SnowManager {
         this.instancedMesh.userData.excludeFromTriangleStats = true;
         this.instancedMesh.raycast = () => {};
         this.scene.add(this.instancedMesh);
+    }
+
+    setBrightness(value) {
+        this.nodes.uBrightness.value = value;
     }
 
     setEnabled(enabled, config) {

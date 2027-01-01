@@ -251,16 +251,6 @@ const onDrop = async (event) => {
     return;
   }
 
-  if (type === 'Environment') {
-    const url = event.dataTransfer.getData('url');
-    try {
-      await sceneManager.loadEnvironment(url);
-    } catch (error) {
-      console.error('Failed to load environment:', error);
-    }
-    return;
-  }
-
   let object;
 
   if (type === 'GLTFModel') {
@@ -353,7 +343,7 @@ onMounted(async () => {
   let loadResult = null;
 
   try {
-    sceneManager = new SceneManager(canvas.value);
+    sceneManager = new SceneManager(canvas.value, { forceWebGL: route.query.forceWebGL === '1' });
     await sceneManager.rendererReady;
     if (isUnmounted) return;
 
@@ -381,21 +371,14 @@ onMounted(async () => {
   // 卸载钩子已负责释放资源并清空引用。
   if (isUnmounted) return;
 
+  if (loadResult?.warnings?.some(item => item.type === 'sky')) {
+    message.warning('动态天空暂不可用，已显示备用背景。请在「环境 → 设置」中查看原因或重试。');
+  }
   if (loadResult?.complete) {
     loadingHideTimer = window.setTimeout(() => {
       loadingState.value.visible = false;
       loadingHideTimer = null;
     }, 500);
-  }
-
-  const initialView = editorStore.sceneMetadata.initialView;
-  if (initialView) {
-    await sceneManager.setView({
-      position: initialView.position,
-      target: initialView.target,
-      duration: 0
-    });
-    if (isUnmounted) return;
   }
 
   transformManager = new TransformManager(sceneManager, historyManager, persistenceManager);

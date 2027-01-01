@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import { ClippingGroup } from 'three/webgpu';
 import { GisUtils } from './utils/GisUtils.js';
 
+// Imagery and labels share the same diffuse response, including HDR lighting.
+// Keep depth and raycasting intact even when all light sources are off.
+export function mapMaterial(map, overlay = false) {
+    return new THREE.MeshStandardMaterial({
+        map, roughness: 1, metalness: 0, side: THREE.DoubleSide,
+        transparent: overlay, depthWrite: !overlay, depthFunc: THREE.LessEqualDepth
+    });
+}
+
 export class TileMapManager {
     constructor(scene, geoSystem) {
         this.scene = scene;
@@ -140,7 +149,7 @@ export class TileMapManager {
             if (!map || signal.aborted) return map?.dispose();
 
             const geometry = new THREE.PlaneGeometry(maxX - minX, maxZ - minZ).rotateX(-Math.PI / 2);
-            const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide }));
+            const mesh = new THREE.Mesh(geometry, mapMaterial(map));
             mesh.position.set((minX + maxX) / 2, 0, (minZ + maxZ) / 2);
             this.mapGroup.add(mesh);
             this.tiles.set(key, mesh);
@@ -149,10 +158,7 @@ export class TileMapManager {
             if (!annotation || signal.aborted) return annotation?.dispose();
             // 对数深度下微小偏移会使斜视的注记出现条纹。共用底图的顶点和变换，
             // 在透明通道允许等深度通过，仍由近处的建筑遮挡注记。
-            const labels = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-                map: annotation, transparent: true, side: THREE.DoubleSide,
-                depthWrite: false, depthFunc: THREE.LessEqualDepth
-            }));
+            const labels = new THREE.Mesh(geometry, mapMaterial(annotation, true));
             mesh.add(labels);
         } catch (error) {
             if (signal.aborted) return;

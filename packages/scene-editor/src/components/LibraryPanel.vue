@@ -128,35 +128,6 @@
       </div>
     </div>
 
-    <!-- 环境贴图部分 -->
-    <div class="section" id="env-section">
-      <div class="section-header">
-        <h4>环境贴图</h4>
-      </div>
-      
-      <div v-if="loading" class="loading">
-        加载中...
-      </div>
-      
-      <div v-else-if="environments.length === 0" class="empty">
-        暂无环境贴图
-      </div>
-      
-      <div 
-        v-else
-        v-for="env in environments" 
-        :key="env._id"
-        class="item" 
-        draggable="true" 
-        @dragstart="onDragStart($event, 'Environment', getAssetUrl(env))"
-        :title="env.originalName"
-      >
-        <span class="asset-type-icon iconfont me-tiankonghezi"></span>
-        <span class="item-name">{{ env.name }}</span>
-        <span v-if="isCloudAsset(env)" class="cloud-badge" title="云端资源">☁</span>
-      </div>
-    </div>
-
     <!-- 3D Tiles 部分 -->
     <div class="section">
       <div class="section-header">
@@ -224,7 +195,6 @@ import { ref, onMounted, onBeforeUnmount } from 'vue';
 import { getAssets, getAssetUrl as _getAssetUrl, getCompressedAssetUrl, getCloudAssetUrl } from '../services/assetService';
 
 const models = ref([]);
-const environments = ref([]);
 const tilesets = ref([]);
 const gaussianSplats = ref([]);
 const loading = ref(false);
@@ -272,22 +242,18 @@ const getAssetUrl = (asset) => {
 const loadAssets = async () => {
   loading.value = true;
   try {
-    const [modelAssets, envAssets, tilesetAssets, gaussianSplatAssets] = await Promise.all([
+    const [modelAssets, tilesetAssets, gaussianSplatAssets] = await Promise.all([
       getAssets('model'),
-      getAssets('hdri'),
       getAssets('tileset'),
       getAssets('gaussian-splat')
     ]);
     models.value = modelAssets;
-    environments.value = envAssets;
     tilesets.value = tilesetAssets;
     gaussianSplats.value = gaussianSplatAssets;
   } catch (error) {
     console.error('加载资产失败:', error);
   } finally {
     loading.value = false;
-    // 通知外部资源加载完成（用于新手引导等）
-    window.dispatchEvent(new CustomEvent('library-loaded'));
   }
 };
 

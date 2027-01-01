@@ -11,8 +11,10 @@ import { PersistenceManager } from './PersistenceManager.js';
  * @param {string} options.serverUrl - 后端服务器地址
  * @param {HTMLElement} options.container - 渲染容器元素
  * @param {Object} [options.config] - 可选的额外配置
+ * @param {string} [options.config.skyAssetsBaseUrl] - 天空资源目录，默认为场景服务的 /sky/v1/
  * @param {string} [options.config.dracoPath] - 自定义 Draco 解码器路径
- * @param {boolean} [options.config.fitCamera=true] - 是否自动调整相机视角
+ * @param {boolean} [options.config.fitCamera] - 默认恢复初始视角，无记录时自动取景。true 强制自动取景，false 保留默认相机
+ * @param {boolean} [options.config.forceWebGL=false] - 强制使用 WebGL2 后端
  * @param {boolean} [options.config.showGrid] - 是否显示辅助网格（默认跟随场景配置）
  * @param {boolean} [options.config.autoResize=true] - 是否自动响应容器尺寸变化
  * @returns {Promise<Meteor3DInstance>} 场景实例 API
@@ -58,7 +60,7 @@ export async function loadScene({ sceneId, serverUrl, container, config = {} }) 
     };
 
     try {
-        sceneManager = new SceneManager(canvas);
+        sceneManager = new SceneManager(canvas, { forceWebGL: config.forceWebGL });
         await sceneManager.rendererReady;
 
         // 从服务器获取场景数据。对外入口只负责取数和生命周期编排，
@@ -80,14 +82,13 @@ export async function loadScene({ sceneId, serverUrl, container, config = {} }) 
             metadata: responseData.metadata || {}
         }, {
             serverUrl,
+            skyAssetsBaseUrl: config.skyAssetsBaseUrl,
+            fitCamera: config.fitCamera,
             showGrid: config.showGrid,
             syncEditorStore: false,
             notifyFailures: false
         });
 
-        if (config.fitCamera !== false) {
-            sceneManager.fitCameraToScene();
-        }
         // ========== 5. 设置窗口自适应 ==========
         if (config.autoResize !== false) {
             resizeObserver = new ResizeObserver((entries) => {
@@ -109,6 +110,8 @@ export async function loadScene({ sceneId, serverUrl, container, config = {} }) 
 
 /** 创建 Meteor3D 实例 API，隐藏内部实现细节。 */
 function createMeteor3DInstance({ sceneManager, loadResult, dispose }) {
+    const environment = sceneManager.environmentManager;
+    const initialEnvironment = environment.getConfig();
     return {
         // ========== 基础状态与事件 ==========
         /** 获取场景是否就绪 */
@@ -364,7 +367,22 @@ function createMeteor3DInstance({ sceneManager, loadResult, dispose }) {
         /** 获取当前高亮对象的 BID 列表 */
         getHighlightedObjects: () => sceneManager.getHighlightedObjects(),
 
+        getEnvironmentConfig: () => sceneManager.environmentManager.getConfig(),
+        getEnvironmentState: () => sceneManager.environmentManager.getState(),
+        // Runtime edits affect this instance only. Weather belongs to its own override sources.
+        setEnvironmentMode: mode => environment.switchMode(mode),
+        setCloudCoverage: coverage => environment.setCloudCoverage(coverage),
+        resetEnvironment: () => environment.applySnapshot(structuredClone(initialEnvironment)),
+        setTimePreset: preset => environment.setTime(environment.presetUtc(preset)),
+        setTime: utc => sceneManager.environmentManager.setTime(utc),
+        playTime: speed => sceneManager.environmentManager.playTime(speed),
+        pauseTime: () => sceneManager.environmentManager.pauseTime(),
+        retrySky: () => sceneManager.environmentManager.startSky(),
+
         // ========== 天气效果 ==========
+        // Weather overrides exist only during this session.
+        setWeatherOverride: (source, weather, layer = 'sdk') =>
+            sceneManager.environmentManager.setOverride(source, weather, layer),
         /**
          * 设置下雪效果
          * @param {boolean} enabled - 是否启用

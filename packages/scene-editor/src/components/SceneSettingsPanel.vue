@@ -15,45 +15,11 @@
     </div>
 
     <div class="section">
-      <h4>环境设置</h4>
-      <div class="prop-row">
-        <label>背景色</label>
-        <input type="color" v-model="sceneConfig.backgroundColor">
-      </div>
+      <h4>相机设置</h4>
       <div class="prop-row">
         <label>相机可视距离 (Far)</label>
         <input type="number" v-model.number="editorStore.sceneMetadata.cameraFar" @change="onCameraFarChange" step="1000" min="100">
       </div>
-    </div>
-
-    <div class="section">
-      <h4>光照设置</h4>
-      <div class="prop-row switch-row">
-        <label for="manual-lighting-enabled">手动光照</label>
-        <div class="switch-container">
-          <label class="switch">
-            <input id="manual-lighting-enabled" type="checkbox" v-model="lightingConfig.enabled"
-              :disabled="!lightingReady" @change="onLightingChange">
-            <span class="slider lighting-switch"></span>
-          </label>
-          <span class="switch-label">{{ lightingConfig.enabled ? '开启' : '关闭' }}</span>
-        </div>
-      </div>
-      <div v-if="lightingConfig.enabled">
-      <label v-for="control in LIGHTING_CONTROLS" :key="control.key" class="lighting-control">
-        <span>{{ control.label }}</span>
-        <output class="panel-range-value">{{ lightingConfig[control.key].toFixed(control.step === 1 ? 0 : 1) }}</output>
-        <input type="range" v-model.number="lightingConfig[control.key]"
-          :min="control.min" :max="control.max" :step="control.step"
-          :disabled="!lightingReady" @input="onLightingChange">
-      </label>
-      <div class="lighting-actions">
-        <button :disabled="!lightingReady" @click="applyLighting(REFERENCE_LIGHTING)">应用参考光照</button>
-        <button :disabled="!lightingReady" @click="applyLighting(DEFAULT_LIGHTING)">重置光照</button>
-      </div>
-      <div class="hint">拖动即时生效，点击保存场景后保留。重置将灯光强度归零、曝光恢复 1.0，保持总开关开启。</div>
-      </div>
-      <div v-else class="hint">手动光照已关闭，曝光恢复 1.0，环境贴图不受影响。开启后可调整参数。</div>
     </div>
 
     <div class="section">
@@ -164,33 +130,9 @@ import { ref, reactive, onBeforeUnmount, onMounted } from 'vue';
 import { useEditorStore } from '../stores/editorStore';
 import { saveInitialView, uploadSceneThumbnail } from '../services/sceneService';
 import { message } from '../utils/message';
-import { LIGHTING_CONTROLS, DEFAULT_LIGHTING, REFERENCE_LIGHTING } from '@meteor3d/core/src/LightingManager.js';
 
 const editorStore = useEditorStore();
 const isSavingInitialView = ref(false);
-
-// 模拟的场景配置数据，未来应该连接到 Store (部分暂未接入后端的数据)
-const sceneConfig = reactive({
-  backgroundColor: '#000000'
-});
-
-const lightingConfig = reactive({ ...DEFAULT_LIGHTING });
-const lightingReady = ref(false);
-const syncLighting = () => {
-  const manager = window.editor?.sceneManager?.lightingManager;
-  lightingReady.value = !!manager;
-  if (manager) Object.assign(lightingConfig, manager.getConfig());
-};
-const onLightingChange = () => {
-  window.editor?.sceneManager?.lightingManager?.setConfig(lightingConfig);
-};
-const applyLighting = (config) => {
-  // 参数预设只更新滑块值，总开关由用户独立控制。
-  for (const { key } of LIGHTING_CONTROLS) {
-    lightingConfig[key] = config[key];
-  }
-  onLightingChange();
-};
 
 // 性能监视器开关状态
 const showStats = ref(false);
@@ -236,8 +178,18 @@ const captureCurrentView = (sceneManager) => {
     return Promise.reject(new Error('渲染画布不可用'));
   }
 
-  // WebGL 未开启 preserveDrawingBuffer，因此在导出前同步渲染当前视角。
-  renderer.render(sceneManager.scene, sceneManager.camera);
+  // 仅隐藏当前可见的编辑辅助物和降水，不修改配置或触发场景更新。
+  const previews = [
+    sceneManager.gridHelper, sceneManager.axesHelper,
+    sceneManager.rainManager?.instancedMesh, sceneManager.snowManager?.instancedMesh
+  ].filter(mesh => mesh?.visible);
+  try {
+    for (const mesh of previews) mesh.visible = false;
+    sceneManager.environmentManager.prepareSky();
+    renderer.render(sceneManager.scene, sceneManager.camera);
+  } finally {
+    for (const mesh of previews) mesh.visible = true;
+  }
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
       if (blob) {
@@ -294,8 +246,6 @@ const onSaveInitialView = async () => {
 };
 
 onMounted(() => {
-  window.addEventListener('editor-ready', syncLighting);
-  syncLighting();
   if (window.editor && window.editor.sceneManager) {
     // 首次如果不存在值，则初始化一次
     if (!editorStore.sceneMetadata.cameraFar) {
@@ -343,7 +293,6 @@ const onBVHDepthChange = () => {
 
 // 组件卸载时关闭统计和 BVH Helper
 onBeforeUnmount(() => {
-  window.removeEventListener('editor-ready', syncLighting);
   if (window.editor && window.editor.sceneManager) {
     window.editor.sceneManager.toggleTriangleStats(false);
     window.editor.sceneManager.setBVHHelper(false);
@@ -368,54 +317,6 @@ h3 {
   color: #fff;
   border-bottom: 1px solid #444;
   padding-bottom: 10px;
-}
-
-.lighting-control {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
-  margin: 14px 0;
-  font-size: 12px;
-  color: #aaa;
-}
-
-
-
-.lighting-control input { grid-column: 1 / -1; }
-
-.lighting-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.switch input:checked + .lighting-switch {
-  background-color: #0066cc;
-}
-
-input:focus-visible + .lighting-switch {
-  outline: 2px solid #8bbcf0;
-  outline-offset: 2px;
-}
-
-input:disabled + .lighting-switch {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.lighting-actions button {
-  padding: 6px 8px;
-  background: #29476b;
-  border: 1px solid #59799f;
-  border-radius: 3px;
-  color: white;
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.lighting-actions button:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
 }
 
 .section {
@@ -467,13 +368,6 @@ textarea:focus {
   outline: none;
 }
 
-input[type="color"] {
-  width: 100%;
-  height: 30px;
-  padding: 0;
-  border: none;
-  cursor: pointer;
-}
 
 .view-hint {
   margin: 0 0 10px;

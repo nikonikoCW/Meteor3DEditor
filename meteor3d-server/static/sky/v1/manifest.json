@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "shader": "sky.wgsl",
+  "textures": {
+    "local_weather.png": "local_weather.png",
+    "shape.bin": "shape.bin",
+    "shape_detail.bin": "shape_detail.bin",
+    "transmittance.bin": "transmittance.bin",
+    "irradiance.bin": "irradiance.bin",
+    "scattering.bin": "scattering.bin",
+    "stars.bin": "stars.bin",
+    "turbulence.png": "turbulence.png"
+  }
+}

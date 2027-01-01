@@ -14,6 +14,11 @@ export class HistoryManager {
      */
     execute(command) {
         command.execute();
+        this.record(command);
+    }
+
+    // Previews and asynchronous resource changes are already applied at commit time.
+    record(command) {
         this.undoStack.push(command);
         this.redoStack = []; // 执行新操作时清空重做栈
     }
@@ -22,19 +27,32 @@ export class HistoryManager {
      * 撤销上一步操作
      */
     undo() {
-        if (this.undoStack.length === 0) return;
-        const command = this.undoStack.pop();
-        command.undo();
-        this.redoStack.push(command);
+        return this.replay(this.undoStack, this.redoStack, 'undo');
     }
 
-    /**
-     * 重做上一步撤销的操作
-     */
     redo() {
-        if (this.redoStack.length === 0) return;
-        const command = this.redoStack.pop();
-        command.execute();
-        this.undoStack.push(command);
+        return this.replay(this.redoStack, this.undoStack, 'execute');
+    }
+
+    replay(from, to, method) {
+        if (this.pending || !from.length) return;
+        const command = from.at(-1);
+        const result = command[method]();
+        if (!result?.then) {
+            from.pop();
+            to.push(command);
+            return;
+        }
+
+        // Only move an HDR command after a successful reload. New edits invalidate redo.
+        this.pending = true;
+        return result.then(applied => {
+            if (!applied) return;
+            const index = from.indexOf(command);
+            if (index < 0) return;
+            const wasLast = index === from.length - 1;
+            from.splice(index, 1);
+            if (wasLast || method === 'execute') to.push(command);
+        }).finally(() => { this.pending = false; });
     }
 }

@@ -6,6 +6,8 @@ import { TilesRenderer } from '3d-tiles-renderer';
 import { message } from './utils/message.js';
 import { generateBid } from './BidRegistry.js';
 import { createGaussianSplatCollider } from './GaussianSplatCollider.js';
+import { ENVIRONMENT_VERSIONS } from './environment/EnvironmentConfig.js';
+import { compatibilityLights } from './environment/EnvironmentLighting.js';
 
 /**
  * 持久化管理器
@@ -895,6 +897,7 @@ export class PersistenceManager {
             manager.scene.add(batch);
             manager._gaussianRenderer = batch;
         }
+        manager.environmentManager.registerGaussian(manager._gaussianRenderer);
         return manager._gaussianRenderer;
     }
 
@@ -1083,6 +1086,7 @@ export class PersistenceManager {
      * @param {Object} [options] - 恢复选项
      * @param {string} [options.serverUrl] - 用于解析相对资源 URL 的服务端地址
      * @param {boolean} [options.showGrid] - 是否覆盖场景保存的网格显示状态
+     * @param {boolean} [options.fitCamera] - 显式指定自动取景或保留默认相机，否则优先恢复初始视角
      * @param {boolean} [options.syncEditorStore] - 是否同步编辑器 Store
      * @param {boolean} [options.notifyFailures] - 是否显示对象加载失败提示
      * @param {Function} [options.onProgress] - 对象级加载进度回调
@@ -1142,21 +1146,18 @@ export class PersistenceManager {
         if (metadata.cameraFar) {
             this.sceneManager.setCameraFar(metadata.cameraFar);
         }
-        this.sceneManager.lightingManager?.setConfig(metadata.lightingConfig, { reset: true });
+        // 天空首次绘制前恢复机位，编辑器与 SDK 使用同一个初始视角。
+        const view = metadata.initialView;
+        const hasView = [view?.position, view?.target].every(p =>
+            Number.isFinite(p?.x) && Number.isFinite(p?.y) && Number.isFinite(p?.z));
+        if (options.fitCamera === undefined && hasView) {
+            await this.sceneManager.setView({ position: view.position, target: view.target, duration: 0 });
+        }
 
         const resolveResourceUrl = (url) => {
             if (!url || /^(https?:|data:|blob:)/i.test(url) || !serverUrl) return url;
             return `${serverUrl}${url.startsWith('/') ? '' : '/'}${url}`;
         };
-
-        if (metadata.environmentUrl) {
-            try {
-                await this.sceneManager.loadEnvironment(resolveResourceUrl(metadata.environmentUrl));
-            } catch (error) {
-                failedResources.push({ type: 'environment', url: metadata.environmentUrl, error: error.message });
-                console.warn('加载环境贴图失败:', error);
-            }
-        }
 
         if (this.sceneManager.gisConfig && !metadata.gisConfig) {
             this.sceneManager.clearGisConfig();
@@ -1186,6 +1187,17 @@ export class PersistenceManager {
             }
         }
         this.sceneManager.emitGisConfigUpdated();
+
+        const environment = this.sceneManager.environmentManager;
+        environment.restoring = true;
+        try {
+            await environment.restore(metadata, resolveResourceUrl, options.skyAssetsBaseUrl);
+        } catch (error) {
+            if (metadata.environmentConfig && !ENVIRONMENT_VERSIONS.includes(metadata.environmentConfig.version)) throw error;
+            const url = metadata.environmentConfig?.sky?.hdr?.url || metadata.environmentUrl;
+            failedResources.push({ type: 'environment', url, error: error.message });
+            console.warn('加载 HDR 环境贴图失败:', error);
+        }
 
         this.setPendingNodeGraph(metadata.nodeGraph);
         this.setPendingDeletedSourceNodes(metadata.deletedSourceNodes);
@@ -1242,7 +1254,16 @@ export class PersistenceManager {
         this.applyGlobalNodeGraph();
         this.editorStore?.notifyTreeUpdate?.();
 
+        await environment.skyReady;
+        if (options.fitCamera === true || (options.fitCamera === undefined && !hasView && !syncEditorStore)) {
+            this.sceneManager.fitCameraToScene();
+            environment.prepareSky();
+        }
+        environment.restoring = false;
+        environment.skipDelta = true;
         const result = {
+            warnings: environment.status.state === 'fallback'
+                ? [{ type: 'sky', message: environment.status.message }] : [],
             complete: processedCount === objects.length && failedObjects.length === 0 && failedResources.length === 0,
             totalCount: objects.length,
             successCount,
@@ -1306,7 +1327,9 @@ export class PersistenceManager {
 
         // 获取当前环境贴图 URL (需要 SceneManager 支持获取)
         const nodeGraph = this.serializeSceneGraph();
-        const environmentUrl = this.sceneManager.environmentUrl || null;
+        const environmentConfig = this.sceneManager.environmentManager?.getConfig();
+        const environmentUrl = environmentConfig?.sky.mode === 'hdr'
+            ? environmentConfig.sky.hdr.url : this.sceneManager.environmentUrl || null;
         const gisConfig = this.sceneManager.gisConfig
             ? { ...this.sceneManager.gisConfig, gridVisible: this.sceneManager.gridVisible }
             : null;
@@ -1325,8 +1348,9 @@ export class PersistenceManager {
             cameraFar: cameraFar,
             lastModified: Date.now(),
             objectCount: this.sceneManager.objects.length,
-            environmentUrl: environmentUrl, // 保存环境贴图 URL
-            lightingConfig: this.sceneManager.lightingManager?.getConfig(),
+            environmentConfig,
+            environmentUrl,
+            lightingConfig: environmentConfig ? compatibilityLights(environmentConfig) : this.sceneManager.lightingManager?.getConfig(),
             gisConfig,
             nodeGraph,
             deletedSourceNodes: this.serializeDeletedSourceNodes(nodeGraph)

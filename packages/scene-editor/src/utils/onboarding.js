@@ -22,11 +22,11 @@ export function startOnboarding({ onSwitchToGisTab } = {}) {
         progressText: '{{current}} / {{total}}',
         steps: [
             {
-                element: '#env-section',
+                element: '#environment-sky',
                 popover: {
                     title: '🌅 添加环境贴图',
-                    description: '从资源库中拖拽一个环境贴图（天空、光照）到上方的视口区域，为你的场景添加背景天空。',
-                    side: 'top',
+                    description: '在右侧环境面板选择「HDR 环境」，点选贴图即可设置背景与环境照明。',
+                    side: 'left',
                     align: 'start'
                 }
             },

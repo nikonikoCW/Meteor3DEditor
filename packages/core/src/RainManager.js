@@ -31,6 +31,7 @@ export class RainManager {
 
         this.nodes = {
             uTime: uniform(0),
+            uBrightness: uniform(1),
             uSpeed: uniform(this.config.speed)
         };
         this._init();
@@ -62,7 +63,8 @@ export class RainManager {
         const alpha = p.x.abs().smoothstep(0, 1).oneMinus().mul(p.y.abs().smoothstep(0.5, 1).oneMinus());
         const normal = vec3(p.x, 0, 0.5).normalize();
         const background = texture(this.bgFBO.texture, screenUV.add(normal.xy.mul(0.05)));
-        material.colorNode = background.rgb.add(normal.z.pow(4).mul(0.8)).add(vec3(0, 0.05, 0.1).mul(alpha));
+        const highlights = vec3(0, 0.05, 0.1).mul(alpha).add(normal.z.pow(4).mul(0.8));
+        material.colorNode = background.rgb.add(highlights.mul(this.nodes.uBrightness));
         material.opacityNode = alpha;
         material.alphaTest = 0.05;
         this.rainMaterial = material;
@@ -73,6 +75,10 @@ export class RainManager {
         this.instancedMesh.userData.excludeFromTriangleStats = true;
         this.instancedMesh.raycast = () => {};
         this.scene.add(this.instancedMesh);
+    }
+
+    setBrightness(value) {
+        this.nodes.uBrightness.value = value;
     }
 
     setEnabled(enabled, config) {

@@ -3,10 +3,10 @@ import { RainManager } from './RainManager.js';
 import { SnowManager } from './SnowManager.js';
 import * as THREE from 'three';
 import { WebGPURenderer } from 'three/webgpu';
-import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
+import { EnvironmentManager } from './environment/EnvironmentManager.js';
 import { Group } from '@tweenjs/tween.js';
 import { GeoCoordinateSystem } from './GeoCoordinateSystem.js';
-import { TileMapManager } from './TileMapManager.js';
+import { TileMapManager, mapMaterial } from './TileMapManager.js';
 import { StatsManager } from './StatsManager.js';
 import { TriangleStatsManager } from './TriangleStatsManager.js';
 import { LabelManager } from './LabelManager.js';
@@ -29,7 +29,7 @@ import { BillboardManager } from './BillboardManager.js';
  * 负责 Three.js 场景、相机、渲染器和光照的初始化与管理
  */
 export class SceneManager {
-    constructor(canvas) {
+    constructor(canvas, { forceWebGL = false } = {}) {
         this.canvas = canvas;
         this.disposed = false;
         this.scene = new THREE.Scene();
@@ -60,7 +60,7 @@ export class SceneManager {
         this.camera = new THREE.PerspectiveCamera(75, width / height, 0.1, 10000);
         this.camera.position.set(5, 5, 5);
 
-        this.renderer = new WebGPURenderer({ canvas, antialias: true, alpha: true, logarithmicDepthBuffer: true });
+        this.renderer = new WebGPURenderer({ canvas, forceWebGL, antialias: true, alpha: true, logarithmicDepthBuffer: true });
         this.renderer.setSize(width, height, false);
         this.renderer.setPixelRatio(window.devicePixelRatio);
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -132,6 +132,9 @@ export class SceneManager {
         this.outlineManager = new OutlineManager(this.renderer, this.scene, this.camera, this.overlayScene);
         this.snowManager = new SnowManager(this.scene, this.camera);
         this.rainManager = new RainManager(this.renderer, this.scene, this.camera);
+        this.environmentManager = new EnvironmentManager(this);
+        this._resetEnvironmentDelta = () => { this.environmentManager.skipDelta = true; };
+        document.addEventListener('visibilitychange', this._resetEnvironmentDelta);
 
         // 高亮管理器
         this.highlightManager = new HighlightManager();
@@ -247,6 +250,7 @@ export class SceneManager {
         if (!this.cameraNavigationManager.isFollowing) this.controlManager.update(delta);
         this.animationManager.update(delta);
         this.cameraNavigationManager.update(delta);
+        this.environmentManager.update(delta);
         this.lightingManager.update();
 
         // 瓦片调度发生在 renderer.render 之前，使用本帧的相机矩阵。
@@ -644,33 +648,7 @@ export class SceneManager {
      * @param {string} url - HDR 文件 URL
      */
     loadEnvironment(url) {
-        return new Promise((resolve, reject) => {
-            const loader = new HDRLoader();
-            loader.load(
-                url,
-                (texture) => {
-                    texture.mapping = THREE.EquirectangularReflectionMapping;
-                    if (this.disposed) {
-                        texture.dispose();
-                        resolve(null);
-                        return;
-                    }
-                    const oldEnvironment = this.scene.environment;
-                    this.scene.background = texture;
-                    this.scene.environment = texture;
-                    this.environmentUrl = url; // 记录当前环境贴图 URL
-                    resolve(texture);
-                    if (oldEnvironment && oldEnvironment !== texture) {
-                        oldEnvironment.dispose();
-                    }
-                },
-                undefined,
-                (error) => {
-                    console.error('加载 HDR 环境贴图失败:', error);
-                    reject(error);
-                }
-            );
-        });
+        return this.environmentManager.loadEnvironment(url);
     }
 
     /**
@@ -951,6 +929,7 @@ export class SceneManager {
      * 移除所有可交互对象
      */
     clearScene({ disposeResources = true } = {}) {
+        this.environmentManager.reset();
         this.outlineManager.disableAll();
         this.stopFollowing();
         this.objectTransformManager.stopAll();
@@ -1186,6 +1165,7 @@ export class SceneManager {
             bounds: config.bounds || null
         };
 
+        this.environmentManager.setLocation(this.environmentManager.config.location);
         // 只有 enable 为 true 时才初始化投影
         if (this.gisConfig.enable) {
             // 1. 初始化 Layer 1: 坐标系统
@@ -1234,6 +1214,7 @@ export class SceneManager {
         }
         this.geoSystem = null;
         this.setGridHelper(false);
+        this.environmentManager.setLocation(this.environmentManager.config.location);
         this.emitGisConfigUpdated();
     }
 
@@ -1332,11 +1313,7 @@ export class SceneManager {
 
                 // 创建平面几何体（与场景尺寸匹配）
                 const geometry = new THREE.PlaneGeometry(size, size);
-                const material = new THREE.MeshBasicMaterial({
-                    map: texture,
-                    side: THREE.DoubleSide,
-                    transparent: false
-                });
+                const material = mapMaterial(texture);
 
                 const mesh = new THREE.Mesh(geometry, material);
                 // 放置在 XZ 平面上，Y 略微下沉以避免与网格冲突
@@ -1368,9 +1345,7 @@ export class SceneManager {
      * @param {string} [config.color] - 颜色 (hex string)
      */
     setSnow(enabled, config) {
-        if (this.snowManager) {
-            this.snowManager.setEnabled(enabled, config);
-        }
+        this.environmentManager.updateWeather('snow', { ...config, enabled });
     }
 
     /**
@@ -1378,9 +1353,7 @@ export class SceneManager {
      * @param {Object} config - 配置对象
      */
     updateSnowConfig(config) {
-        if (this.snowManager) {
-            this.snowManager.updateConfig(config);
-        }
+        this.environmentManager.updateWeather('snow', config);
     }
 
     /**
@@ -1399,9 +1372,7 @@ export class SceneManager {
      * @param {number} [config.speed] - 速度 (0.0-10.0)
      */
     setRain(enabled, config) {
-        if (this.rainManager) {
-            this.rainManager.setEnabled(enabled, config);
-        }
+        this.environmentManager.updateWeather('rain', { ...config, enabled });
     }
 
     /**
@@ -1409,9 +1380,7 @@ export class SceneManager {
      * @param {Object} config - 配置对象
      */
     updateRainConfig(config) {
-        if (this.rainManager) {
-            this.rainManager.updateConfig(config);
-        }
+        this.environmentManager.updateWeather('rain', config);
     }
 
     /**
@@ -1426,6 +1395,7 @@ export class SceneManager {
     dispose() {
         if (this.disposed) return;
         this.disposed = true;
+        document.removeEventListener('visibilitychange', this._resetEnvironmentDelta);
 
         // 初始化中调用 setAnimationLoop(null) 会触发 init()。dispose 会释放内部帧循环。
         this.canvas?.removeEventListener('click', this._onCanvasClick);
@@ -1457,12 +1427,6 @@ export class SceneManager {
         this.billboardManager?.dispose();
         this.lineManager?.clear();
 
-        const environment = this.scene.environment;
-        if (environment?.dispose) environment.dispose();
-        if (this.scene.background?.isTexture && this.scene.background !== environment) {
-            this.scene.background.dispose();
-        }
-        this.scene.environment = null;
         this.scene.background = null;
         this.scene.clear();
         this.overlayScene?.clear();

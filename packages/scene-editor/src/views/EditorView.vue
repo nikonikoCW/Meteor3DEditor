@@ -21,7 +21,7 @@
             v-for="tab in rightTabs" 
             :key="tab.id"
             class="tab-item"
-            :id="tab.id === 'gis' ? 'gis-tab' : undefined"
+            :id="tab.id + '-tab'"
             :class="{ active: activeRightTab === tab.id }"
             @click="activeRightTab = tab.id"
             :title="tab.title"
@@ -35,7 +35,7 @@
           <MaterialPanel v-show="activeRightTab === 'material'" />
           <SceneSettingsPanel v-show="activeRightTab === 'settings'" />
           <GisSettingsPanel v-show="activeRightTab === 'gis'" />
-          <WeatherPanel v-show="activeRightTab === 'weather'" />
+          <EnvironmentPanel v-show="activeRightTab === 'environment'" :active="activeRightTab === 'environment'" />
           <CameraSpeedPanel v-show="activeRightTab === 'camera-speed'" />
           <AnimationPanel v-show="activeRightTab === 'animation'" />
         </div>
@@ -46,7 +46,7 @@
 
 <script setup>
 import '../assets/sidebar-controls.css';
-import { onMounted, watch, ref, nextTick } from 'vue';
+import { onMounted, onBeforeUnmount, watch, ref, nextTick } from 'vue';
 import { useRoute } from 'vue-router';
 import Toolbar from '../components/Toolbar.vue';
 import LibraryPanel from '../components/LibraryPanel.vue';
@@ -56,7 +56,7 @@ import PropertiesPanel from '../components/PropertiesPanel.vue';
 import MaterialPanel from '../components/MaterialPanel.vue';
 import SceneSettingsPanel from '../components/SceneSettingsPanel.vue';
 import GisSettingsPanel from '../components/GisSettingsPanel.vue';
-import WeatherPanel from '../components/WeatherPanel.vue';
+import EnvironmentPanel from '../components/EnvironmentPanel.vue';
 import CameraSpeedPanel from '../components/CameraSpeedPanel.vue';
 import AnimationPanel from '../components/AnimationPanel.vue';
 import { startOnboarding } from '../utils/onboarding';
@@ -86,9 +86,9 @@ const rightTabs = [
     icon: 'me-gis_changjing'
   },
   { 
-    id: 'weather', 
-    title: '天气',
-    icon: 'me-nongyun'
+    id: 'environment',
+    title: '环境',
+    glyph: '☁'
   },
   {
     id: 'camera-speed',
@@ -114,16 +114,19 @@ const rightTabs = [
 // 鉴于目前的架构，我们假设 Viewport 组件会负责初始化 3D 场景，
 // 而我们可以通过 store 将 sceneId 传递给它。
 
+const guide = new AbortController();
+onBeforeUnmount(() => guide.abort());
+
 onMounted(() => {
   const sceneId = route.params.sceneId;
   if (sceneId) {
     console.log('进入场景:', sceneId);
   }
 
-  // 新手引导：等待资源库加载完成后启动
+  // 环境面板需要等场景恢复后才能操作。
   if (route.query.onboarding === '1') {
-    const onLibraryLoaded = () => {
-      window.removeEventListener('library-loaded', onLibraryLoaded);
+    const showGuide = () => {
+      activeRightTab.value = 'environment';
       nextTick(() => {
         startOnboarding({
           onSwitchToGisTab: () => {
@@ -132,7 +135,8 @@ onMounted(() => {
         });
       });
     };
-    window.addEventListener('library-loaded', onLibraryLoaded);
+    if (window.editor?.sceneManager) showGuide();
+    else window.addEventListener('editor-ready', showGuide, { once: true, signal: guide.signal });
   }
 });
 

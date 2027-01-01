@@ -25,6 +25,7 @@ app.use(bodyParser.urlencoded({ extended: true, limit: '50mb' }));
 
 // 静态文件服务 - 提供上传文件的访问
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+app.use('/sky', express.static(path.join(__dirname, 'static/sky')));
 
 // 路由
 app.use('/api/scene', sceneRoutes);

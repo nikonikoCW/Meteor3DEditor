@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const validEnvironment = require('./environmentConfig');
 
 /**
  * 场景元数据模型
@@ -20,6 +21,7 @@ const SceneSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    environmentConfig: { type: mongoose.Schema.Types.Mixed, validate: validEnvironment },
     environmentUrl: String, // 环境贴图 URL (本地相对路径)
     lightingConfig: {
         enabled: Boolean,
