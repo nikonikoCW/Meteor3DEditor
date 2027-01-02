@@ -362,17 +362,14 @@ function color(value, commit) {
 </script>
 
 <style scoped>
-.environment { box-sizing:border-box; height:100%; padding:14px; overflow-y:auto; color:#ddd; background:#222; font-size:12px; }
+.environment {
+  box-sizing:border-box; height:100%; padding:14px; overflow-y:auto; scrollbar-width:thin; scrollbar-gutter:stable;
+  color-scheme:dark; color:#ddd; background:#222; font-size:12px;
+}
 header, .environment :deep(.switch), nav, .modes, .environment :deep(.actions) {
   display:flex; align-items:center; justify-content:space-between; gap:6px;
 }
 header span, .environment p.notice { color:#ffca80; }
-.main { margin-top:14px; }
-.main button, nav button { padding:7px 2px; white-space:nowrap; }
-.presets { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; }
-.presets button { padding:6px 0; }
-nav button { border:0; background:none; }
-.environment nav button[aria-pressed=true] { color:#89c7ff; background:#23384c; }
 h3 { font-size:16px; margin:0; color:white; }
 h4 { font-size:12px; margin:0 0 10px; color:#ccc; }
 nav, .environment :deep(.actions) { margin:12px 0; }
@@ -382,13 +379,22 @@ nav, .environment :deep(.actions) { margin:12px 0; }
 .environment :deep(button:disabled) { opacity:0.5; cursor:default; }
 nav button, .modes button, .environment :deep(.actions button) { flex:1; }
 .environment :deep(button[aria-pressed=true]) { color:white; background:#095fae; border-color:#277ddd; }
-.environment :deep(p) { color:#aaa; margin:9px 0 0; line-height:1.6; }
+.main { margin-top:14px; }
+.main button, .environment nav button { padding:7px 2px; white-space:nowrap; }
+.environment nav button { border:0; background:none; }
+.environment nav button:hover { background:#333; }
+.environment nav button[aria-pressed=true] { color:#89c7ff; background:#23384c; }
+.environment :deep(.presets) { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; margin-top:10px; }
+.environment :deep(.presets button) { padding:6px 2px; white-space:nowrap; }
+.environment :deep(p) { color:#aaa; margin:9px 0 0; line-height:1.6; text-wrap-style:pretty; }
 .environment :deep(.switch) { font-size:13px; cursor:pointer; }
-.environment :deep(input[type=checkbox]) { width:16px; height:16px; accent-color:#167cda; }
-input[type=color], .environment :deep(input[type=color]) { width:64px; border:0; padding:0; background:none; cursor:pointer; }
+.environment :deep(input[type=checkbox]) { width:16px; height:16px; margin:0; accent-color:#167cda; }
+.environment :deep(input[type=color]) { width:64px; height:26px; border:0; padding:0; background:none; cursor:pointer; }
 .environment :deep(select), .environment :deep(input:not([type=checkbox]):not([type=color]):not([type=range])) {
   color-scheme:dark; color:#eee; border:1px solid #555; border-radius:4px; background:#222; padding:5px; font:inherit;
 }
-.modes + label, p + label, .switch + .switch, .environment :deep(.range + label.switch) { margin-top:11px; }
+[role=alert] + .switch, p + label, .environment :deep(.range + label.switch) { margin-top:11px; }
+.environment :deep(.picker) { margin:10px 0; }
 .environment [role=alert] p { color:#ffae99; margin-bottom:6px; }
+.environment [role=alert] button + button { margin-left:6px; }
 </style>

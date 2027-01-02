@@ -17,6 +17,6 @@ const decimals = computed(() => String(props.control.step).split('.')[1]?.length
 </script>
 
 <style scoped>
-.range { display:grid; grid-template-columns:1fr auto; align-items:center; gap:3px; margin-top:10px; }
+.range { display:grid; grid-template-columns:1fr auto; align-items:center; column-gap:6px; margin-top:7px; }
 input { grid-column:1/-1; }
 </style>

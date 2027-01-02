@@ -88,6 +88,4 @@ onBeforeUnmount(() => cancel());
 
 <style scoped>
 h4 { margin:0; font-size:13px; }
-.presets { display:flex; flex-wrap:wrap; gap:5px; margin-top:10px; }
-.presets button { flex:1; white-space:nowrap; }
 </style>

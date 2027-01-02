@@ -26,8 +26,7 @@
             @click="activeRightTab = tab.id"
             :title="tab.title"
           >
-            <span v-if="tab.glyph" class="tab-glyph">{{ tab.glyph }}</span>
-            <span v-else class="icon iconfont" :class="tab.icon"></span>
+            <span class="icon iconfont" :class="tab.icon"></span>
           </div>
         </div>
         <div class="panel-content">
@@ -88,7 +87,7 @@ const rightTabs = [
   { 
     id: 'environment',
     title: '环境',
-    glyph: '☁'
+    icon: 'me-nongyun'
   },
   {
     id: 'camera-speed',
@@ -266,13 +265,6 @@ watch(
   align-items: center;
   justify-content: center;
   font-size: 18px;
-}
-
-.tab-glyph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 14px;
 }
 
 .panel-content {
